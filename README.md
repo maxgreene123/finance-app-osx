@@ -30,4 +30,4 @@ cd Packages/FinanceCore && swift test   # tests
 ./scripts/build-ipa.sh                  # dist/Finance.ipa
 ```
 
-The `.ipa` is unsigned. Sign it with your own certificate before installing. The bundle ID is `local.finance.ios`.
+The `.ipa` is unsigned. Sign it with your own certificate before installing. The bundle ID is `io.github.maxgreene123.Finance`.

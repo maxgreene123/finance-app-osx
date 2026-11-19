@@ -56,9 +56,8 @@ public enum DemoData {
         while d <= today {
             let (_, _, dom) = d.components
             let weekday = (d.ordinal + 4) % 7 // 0 = Sunday
-            // Paychecks every other Friday into checking.
-            if weekday == 5 && (d.ordinal / 7) % 2 == 0 {
-                add("demo:checking", d, "ACME CORP PAYROLL", g.cents(1_640_00, 1_720_00))
+            if dom == 1 || dom == 15 {
+                add("demo:checking", d, "ACME CORP PAYROLL", g.cents(1_820_00, 1_880_00))
             }
             if dom == 1 { add("demo:checking", d, "RENT PAYMENT - OAK STREET APTS", -1_450_00) }
             if dom == 3 { add("demo:checking", d, "COMCAST CABLE COMM", -79_99, merchant: "Xfinity") }
@@ -72,14 +71,14 @@ public enum DemoData {
                 add("demo:checking", d, "ONLINE TRANSFER TO SAVINGS", -400_00)
                 add("demo:savings", d, "ONLINE TRANSFER FROM CHECKING", 400_00)
             }
-            // Card payments on the 20th, credited two days later.
+            // Card payments on the 20th.
             if dom == 20 {
                 let amt = g.cents(500_00, 1_400_00)
                 add("demo:checking", d, "HARBOR CARD EPAYMENT ACH PMT", -amt)
-                add("demo:rewards", min(d + 2, today), "ONLINE PAYMENT - THANK YOU", amt)
+                add("demo:rewards", d, "ONLINE PAYMENT - THANK YOU", amt)
                 let amt2 = g.cents(300_00, 900_00)
                 add("demo:checking", d, "HARBOR TRAVEL ACH PMT", -amt2)
-                add("demo:travel", min(d + 2, today), "ONLINE PAYMENT - THANK YOU", amt2)
+                add("demo:travel", d, "ONLINE PAYMENT - THANK YOU", amt2)
             }
             if weekday == 0 || g.chance(0.12) {
                 let (raw, m) = g.pick(groceries)

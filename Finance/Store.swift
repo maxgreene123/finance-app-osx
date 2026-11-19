@@ -46,6 +46,9 @@ final class Store {
         }
         isConnected = (try? Keychain.get(Keychain.accessURLKey)) != nil
         reload()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-demo") && !hasData { loadDemo() }
+        #endif
     }
 
     var hasData: Bool { !accounts.isEmpty }

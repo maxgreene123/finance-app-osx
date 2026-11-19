@@ -32,7 +32,15 @@ enum AppTab: Hashable {
 
 struct RootView: View {
     @Environment(Store.self) private var store
-    @State private var tab: AppTab = .overview
+    @State private var tab: AppTab = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-tab"), i + 1 < args.count {
+            return ["activity": .activity, "accounts": .accounts, "search": .search][args[i + 1]] ?? .overview
+        }
+        #endif
+        return .overview
+    }()
 
     var body: some View {
         TabView(selection: $tab) {

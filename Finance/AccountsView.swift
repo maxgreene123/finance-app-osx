@@ -68,12 +68,13 @@ struct NetWorthCard: View {
         let today = Day.today()
         let ledger = scopedLedger
         let history = accountIDs.map { ids in store.history.filter { ids.contains($0.accountID) } } ?? store.history
-        let series = ledger.netWorthSeries(history: history, from: range.start(today: today), today: today)
+        let raw = ledger.netWorthSeries(history: history, from: range.start(today: today), today: today)
+        let series = Self.thinned(raw)
         let selected = selectedDate.flatMap { date in
             let d = Day(date)
             return series.min { abs($0.day - d) < abs($1.day - d) }
         }
-        let first = series.first?.cents ?? 0
+        let first = raw.first?.cents ?? 0
         let current = ledger.netWorth
         let shown = selected?.cents ?? current
         let change = first == 0 ? nil : Double(current - first) / Double(abs(first))
@@ -111,6 +112,15 @@ struct NetWorthCard: View {
             RangePicker(selection: $range)
         }
         .animation(.snappy, value: range)
+    }
+
+    /// At most ~90 points, keeping the last: smoother line, fewer marks.
+    private static func thinned(_ series: [NetWorthPoint]) -> [NetWorthPoint] {
+        let step = (series.count + 89) / 90
+        guard step > 1 else { return series }
+        var out = stride(from: series.count - 1, through: 0, by: -step).map { series[$0] }
+        out.reverse()
+        return out
     }
 
     private var scopedLedger: Ledger {
@@ -240,7 +250,7 @@ struct AccountRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.name).lineLimit(1)
                 Text([shortInstitution(account.institution), account.mask.map { "••\($0)" }]
-                        .compactMap { $0 }.joined(separator: " · "))
+                        .compactMap { $0 }.joined(separator: " "))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
