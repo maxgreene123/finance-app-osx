@@ -1,0 +1,236 @@
+// SimpleFIN Bridge client (https://www.simplefin.org/protocol.html).
+// Claiming a setup token returns an access URL with credentials;
+// `GET {access}/accounts` returns every connected bank.
+
+import Foundation
+
+public enum SimpleFIN {
+    /// The Bridge hard-caps requests at 90 days and recommends 45 or fewer.
+    public static let maxWindowDays = 45
+    public static let bridgeURL = URL(string: "https://bridge.simplefin.org/")!
+}
+
+/// Amounts arrive as decimal strings ("-33.29"); numbers are accepted too.
+public struct SAmount: Decodable, Sendable {
+    public let cents: Cents?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            cents = parseMoney(s)
+        } else if let d = try? c.decode(Decimal.self) {
+            cents = parseMoney("\(d)")
+        } else {
+            cents = nil
+        }
+    }
+}
+
+public struct SOrg: Decodable, Sendable {
+    public var id: String?
+    public var name: String?
+    public var domain: String?
+
+    public var displayName: String { name ?? domain ?? "Bank" }
+    public var key: String { id ?? domain ?? displayName }
+}
+
+public struct STxn: Decodable, Sendable {
+    public var id: String
+    public var posted: Int64
+    public var amount: SAmount
+    public var description: String
+    public var payee: String?
+    public var memo: String?
+    public var pending: Bool
+    public var transactedAt: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case id, posted, amount, description, payee, memo, pending
+        case transactedAt = "transacted_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        posted = try c.decodeIfPresent(Int64.self, forKey: .posted) ?? 0
+        amount = try c.decode(SAmount.self, forKey: .amount)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        payee = try c.decodeIfPresent(String.self, forKey: .payee)
+        memo = try c.decodeIfPresent(String.self, forKey: .memo)
+        pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? false
+        transactedAt = try c.decodeIfPresent(Int64.self, forKey: .transactedAt)
+    }
+}
+
+public struct SAccount: Decodable, Sendable {
+    public var id: String
+    public var name: String
+    public var org: SOrg
+    public var currency: String?
+    public var balance: SAmount
+    public var availableBalance: SAmount?
+    public var transactions: [STxn]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, org, currency, balance, transactions
+        case availableBalance = "available-balance"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        org = try c.decodeIfPresent(SOrg.self, forKey: .org) ?? SOrg()
+        currency = try c.decodeIfPresent(String.self, forKey: .currency)
+        balance = try c.decode(SAmount.self, forKey: .balance)
+        availableBalance = try c.decodeIfPresent(SAmount.self, forKey: .availableBalance)
+        transactions = try c.decodeIfPresent([STxn].self, forKey: .transactions) ?? []
+    }
+}
+
+/// A Bridge error entry: a plain string, or an object with "msg"/"message".
+struct SError: Decodable, Sendable {
+    let text: String
+
+    private struct Obj: Decodable {
+        var msg: String?
+        var message: String?
+        var code: String?
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            text = s
+        } else if let o = try? c.decode(Obj.self) {
+            text = o.msg ?? o.message ?? o.code ?? "Unknown SimpleFIN error"
+        } else {
+            text = "Unknown SimpleFIN error"
+        }
+    }
+}
+
+public struct AccountSet: Decodable, Sendable {
+    var errors: [SError]
+    /// Newer Bridge versions send structured errors here.
+    var errlist: [SError]
+    public var accounts: [SAccount]
+
+    enum CodingKeys: String, CodingKey { case errors, errlist, accounts }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        errors = try c.decodeIfPresent([SError].self, forKey: .errors) ?? []
+        errlist = try c.decodeIfPresent([SError].self, forKey: .errlist) ?? []
+        accounts = try c.decodeIfPresent([SAccount].self, forKey: .accounts) ?? []
+    }
+
+    /// All error messages; the Bridge asks apps to show them.
+    public var messages: [String] {
+        var out = errlist.map(\.text)
+        for e in errors.map(\.text) where !out.contains(e) { out.append(e) }
+        return out
+    }
+}
+
+public enum BridgeError: Error, LocalizedError, Equatable {
+    /// 403: access revoked or the token was disabled. Needs a new setup token.
+    case revoked
+    /// 402: SimpleFIN subscription lapsed.
+    case paymentRequired
+    case other(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .revoked: "SimpleFIN access was revoked. Create a new setup token and paste it in Settings."
+        case .paymentRequired: "Your SimpleFIN subscription needs payment at bridge.simplefin.org."
+        case .other(let m): m
+        }
+    }
+}
+
+public struct Bridge: Sendable {
+    public let base: URL
+    let user: String
+    let pass: String
+
+    public init(accessURL: String) throws {
+        guard var parts = URLComponents(string: accessURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw BridgeError.other("Invalid SimpleFIN access URL.")
+        }
+        guard parts.scheme == "https" else { throw BridgeError.other("SimpleFIN access URL must use HTTPS.") }
+        guard let u = parts.user, !u.isEmpty else {
+            throw BridgeError.other("SimpleFIN access URL has no credentials.")
+        }
+        user = u.removingPercentEncoding ?? u
+        pass = (parts.password ?? "").removingPercentEncoding ?? ""
+        parts.user = nil
+        parts.password = nil
+        guard let url = parts.url else { throw BridgeError.other("Invalid SimpleFIN access URL.") }
+        base = url
+    }
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 120
+        config.httpAdditionalHeaders = ["User-Agent": "finance-ios"]
+        return URLSession(configuration: config)
+    }()
+
+    /// Exchanges a one-time setup token for the permanent access URL.
+    public static func claim(setupToken: String) async throws -> String {
+        let cleaned = setupToken.filter { !$0.isWhitespace }
+        var b64 = cleaned.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64), let text = String(data: data, encoding: .utf8) else {
+            throw BridgeError.other("That doesn't look like a SimpleFIN setup token.")
+        }
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), url.host != nil else {
+            throw BridgeError.other("The setup token does not contain a URL.")
+        }
+        guard url.scheme == "https" else { throw BridgeError.other("Refusing a non-HTTPS claim URL.") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("0", forHTTPHeaderField: "Content-Length")
+        let (body, resp) = try await session.data(for: req)
+        switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200..<300: break
+        case 403: throw BridgeError.other("This setup token was already used or is invalid. Create a new one.")
+        case let code: throw BridgeError.other("SimpleFIN Bridge returned HTTP \(code) while claiming the token.")
+        }
+        let access = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try Bridge(accessURL: access)
+        return access
+    }
+
+    /// Accounts and transactions posted on or after `start`, including pending ones.
+    public func accounts(since start: Date) async throws -> AccountSet {
+        var parts = URLComponents(url: base.appending(path: "accounts"), resolvingAgainstBaseURL: false)!
+        parts.queryItems = [
+            URLQueryItem(name: "start-date", value: String(Int64(start.timeIntervalSince1970))),
+            URLQueryItem(name: "pending", value: "1"),
+        ]
+        var req = URLRequest(url: parts.url!)
+        let auth = Data("\(user):\(pass)".utf8).base64EncodedString()
+        req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await Self.session.data(for: req)
+        } catch {
+            throw BridgeError.other("Network error: \(error.localizedDescription)")
+        }
+        switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200..<300:
+            do {
+                return try JSONDecoder().decode(AccountSet.self, from: data)
+            } catch {
+                throw BridgeError.other("Bad response from SimpleFIN: \(error.localizedDescription)")
+            }
+        case 403: throw BridgeError.revoked
+        case 402: throw BridgeError.paymentRequired
+        case let code: throw BridgeError.other("SimpleFIN Bridge returned HTTP \(code).")
+        }
+    }
+}

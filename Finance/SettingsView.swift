@@ -1,0 +1,228 @@
+// Settings, rules, and the welcome screen.
+
+import FinanceCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var token = ""
+    @State private var confirmDisconnect = false
+    @State private var confirmErase = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if store.isConnected {
+                        LabeledContent("SimpleFIN") {
+                            Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                        if let last = store.lastSync {
+                            LabeledContent("Last sync") { Text(last, format: .relative(presentation: .named)) }
+                        }
+                        Button {
+                            Task { await store.sync() }
+                        } label: {
+                            Label(store.isSyncing ? "Syncing…" : "Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(store.isSyncing)
+                        ForEach(store.items) { item in
+                            LabeledContent(item.institutionName) {
+                                Image(systemName: item.needsAttention ? "exclamationmark.triangle.fill" : "checkmark")
+                                    .foregroundStyle(item.needsAttention ? .orange : .secondary)
+                            }
+                        }
+                        Link(destination: SimpleFIN.bridgeURL) {
+                            Label("Manage Banks on SimpleFIN Bridge", systemImage: "arrow.up.forward.app")
+                        }
+                        Button("Disconnect", role: .destructive) { confirmDisconnect = true }
+                    } else {
+                        SetupTokenField(token: $token)
+                    }
+                } header: {
+                    Text("Bank Connection")
+                } footer: {
+                    Text("The Bridge refreshes about once a day and returns up to 90 days of history. The access key is kept in the Keychain on this iPhone only.")
+                }
+
+                Section("Categories") {
+                    NavigationLink {
+                        RulesView()
+                    } label: {
+                        LabeledContent("Rules", value: "\(store.rules.count)")
+                    }
+                }
+
+                Section {
+                    if !store.isConnected {
+                        Button("Load Demo Data", systemImage: "sparkles") { store.loadDemo() }
+                    }
+                    Button("Erase All Data", systemImage: "trash", role: .destructive) { confirmErase = true }
+                } header: {
+                    Text("Data")
+                } footer: {
+                    Text("Everything is stored on this iPhone in a SQLite file that uses the same format as the desktop app.")
+                }
+
+                Section {
+                    LabeledContent("Version",
+                                   value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") { dismiss() }
+                }
+            }
+            .confirmationDialog("Disconnect SimpleFIN?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                Button("Disconnect, Keep Data") { store.disconnect(erase: false) }
+                Button("Disconnect and Erase Data", role: .destructive) { store.disconnect(erase: true) }
+            } message: {
+                Text("To connect again you'll need a new setup token.")
+            }
+            .confirmationDialog("Erase all data?", isPresented: $confirmErase, titleVisibility: .visible) {
+                Button("Erase All Data", role: .destructive) {
+                    store.eraseAll()
+                    if !store.isConnected { dismiss() }
+                }
+            } message: {
+                Text("Accounts, transactions, and rules are deleted from this iPhone. This can't be undone.")
+            }
+        }
+    }
+}
+
+struct SetupTokenField: View {
+    @Environment(Store.self) private var store
+    @Binding var token: String
+
+    var body: some View {
+        TextField("Paste setup token", text: $token, axis: .vertical)
+            .lineLimit(1...4)
+            .font(.callout.monospaced())
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        HStack {
+            PasteButton(payloadType: String.self) { strings in
+                if let s = strings.first { token = s }
+            }
+            .buttonBorderShape(.capsule)
+            .labelStyle(.titleAndIcon)
+            Spacer()
+            Button {
+                Task {
+                    await store.connect(setupToken: token)
+                    if store.isConnected { token = "" }
+                }
+            } label: {
+                if store.isSyncing {
+                    ProgressView()
+                } else {
+                    Text("Connect").fontWeight(.semibold)
+                }
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSyncing)
+        }
+        Link(destination: SimpleFIN.bridgeURL) {
+            Label("Get a token at SimpleFIN Bridge", systemImage: "arrow.up.forward.app")
+        }
+    }
+}
+
+struct RulesView: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        List {
+            if store.rules.isEmpty {
+                ContentUnavailableView("No rules yet", systemImage: "wand.and.stars",
+                                       description: Text("Change a transaction's category and Finance offers to make a rule."))
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                ForEach(store.rules) { rule in
+                    let cat = store.category(rule.categoryID)
+                    HStack(spacing: 14) {
+                        CategoryIcon(name: cat?.name, size: 30)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rule.pattern).font(.body.monospaced()).lineLimit(1)
+                            Text("\(matchText(rule)) → \(cat?.name ?? "?")")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .swipeActions {
+                        Button("Delete", systemImage: "trash", role: .destructive) { store.deleteRule(rule) }
+                    }
+                }
+            } footer: {
+                if !store.rules.isEmpty {
+                    Text("Rules run before the built-in merchant list. Categories you set by hand are never changed.")
+                }
+            }
+        }
+        .navigationTitle("Rules")
+    }
+
+    private func matchText(_ r: Rule) -> String {
+        let field = switch r.field {
+        case .any: "Description"
+        case .merchant: "Merchant"
+        case .name: "Bank text"
+        }
+        let how = switch r.matchType {
+        case .contains: "contains"
+        case .exact: "is"
+        case .regex: "matches"
+        }
+        return "\(field) \(how)"
+    }
+}
+
+struct WelcomeView: View {
+    @Environment(Store.self) private var store
+    @State private var token = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 14) {
+                        Image(systemName: "chart.pie.fill")
+                            .font(.system(size: 44, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 96, height: 96)
+                            .background(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading,
+                                                       endPoint: .bottomTrailing),
+                                        in: .rect(cornerRadius: 26, style: .continuous))
+                            .glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
+                        Text("Finance").font(.largeTitle.bold())
+                        Text("Balances, spending, and automatic categories, from your banks through SimpleFIN Bridge.")
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .listRowBackground(Color.clear)
+                }
+
+                Section {
+                    SetupTokenField(token: $token)
+                } header: {
+                    Text("Connect Your Banks")
+                } footer: {
+                    Text("On bridge.simplefin.org ($1.50/month), add your banks and create an app connection. Copy its setup token and paste it here.")
+                }
+
+                Section {
+                    Button("Try With Demo Data", systemImage: "sparkles") { store.loadDemo() }
+                } footer: {
+                    Text("Made-up accounts and a year of transactions. Connecting your banks replaces them.")
+                }
+            }
+        }
+    }
+}
