@@ -99,7 +99,7 @@ struct TransactionDetailView: View {
         }) {
             CategoryPicker(selected: txn.categoryID) { id in
                 if let pattern = store.setCategory(txn, to: id), let id {
-                    let others = store.matches(pattern: pattern, excluding: txn.id)
+                    let others = store.matches(pattern: pattern, categoryID: id, excluding: txn.id)
                     if others > 0 { queuedPrompt = RulePrompt(pattern: pattern, categoryID: id, others: others) }
                 }
                 pickingCategory = false
@@ -169,6 +169,7 @@ struct CategoryPicker: View {
                 }
             }
             .navigationTitle("Category")
+            .noticeAlert()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

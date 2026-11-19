@@ -127,7 +127,27 @@ struct CardLabel: View {
     }
 }
 
+/// Shows `Store.notice`. Sheets need their own: an alert can't present
+/// from under a sheet.
+private struct NoticeAlert: ViewModifier {
+    @Environment(Store.self) private var store
+
+    func body(content: Content) -> some View {
+        @Bindable var store = store
+        content.alert(store.notice?.title ?? "", isPresented: Binding(
+            get: { store.notice != nil },
+            set: { if !$0 { store.notice = nil } }
+        ), presenting: store.notice) { _ in
+            Button("OK") {}
+        } message: { n in
+            Text(n.message)
+        }
+    }
+}
+
 extension View {
+    func noticeAlert() -> some View { modifier(NoticeAlert()) }
+
     func cardScreen() -> some View {
         background(Color(.systemGroupedBackground))
     }

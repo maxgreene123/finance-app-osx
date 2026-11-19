@@ -55,9 +55,6 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    if !store.isConnected {
-                        Button("Load Demo Data", systemImage: "sparkles") { store.loadDemo() }
-                    }
                     Button("Erase All Data", systemImage: "trash", role: .destructive) { confirmErase = true }
                 } header: {
                     Text("Data")
@@ -71,6 +68,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .noticeAlert()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -191,12 +189,13 @@ struct WelcomeView: View {
             Form {
                 Section {
                     VStack(spacing: 14) {
-                        Image(systemName: "chart.pie.fill")
+                        Image(systemName: "dollarsign")
                             .font(.system(size: 44, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 96, height: 96)
-                            .background(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading,
-                                                       endPoint: .bottomTrailing),
+                            .background(LinearGradient(colors: [Color(red: 0.29, green: 0.89, blue: 0.54),
+                                                                Color(red: 0.04, green: 0.48, blue: 0.23)],
+                                                       startPoint: .top, endPoint: .bottom),
                                         in: .rect(cornerRadius: 26, style: .continuous))
                             .glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
                         Text("Finance").font(.largeTitle.bold())

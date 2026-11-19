@@ -177,10 +177,10 @@ final class Store {
         return alreadyRule ? nil : pattern
     }
 
-    /// How many other transactions a "contains `pattern`" rule would touch.
-    func matches(pattern: String, excluding id: String) -> Int {
+    /// How many other transactions a "contains `pattern`" rule would change.
+    func matches(pattern: String, categoryID: Int64, excluding id: String) -> Int {
         txns.lazy.filter { t in
-            t.id != id && t.categorySource != .user
+            t.id != id && t.categorySource != .user && t.categoryID != categoryID
                 && (t.merchantName.map { containsWord(normalizeMerchant($0), pattern) } ?? false
                     || containsWord(normalizeMerchant(t.name), pattern))
         }.count

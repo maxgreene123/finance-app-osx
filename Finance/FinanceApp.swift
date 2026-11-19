@@ -15,10 +15,8 @@ struct FinanceApp: App {
                     WelcomeView()
                 }
             }
+            .noticeAlert()
             .environment(store)
-            .alert(item: $store.notice) { n in
-                Alert(title: Text(n.title), message: Text(n.message))
-            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active { Task { await store.syncIfStale() } }
             }
@@ -117,7 +115,7 @@ struct SyncAccessory: View {
         if store.isSyncing {
             Text("Syncing…")
         } else if !store.isConnected {
-            Text("Demo data")
+            Text(store.isDemo ? "Demo data" : "Not connected")
         } else if let last = store.lastSync {
             Text("Updated \(last, format: .relative(presentation: .named))")
         } else {

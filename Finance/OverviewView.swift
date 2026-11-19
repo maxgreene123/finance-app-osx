@@ -205,7 +205,7 @@ struct AttentionCard: View {
 
     var body: some View {
         Card {
-            Label("\(items.count == 1 ? items[0].institutionName : "\(items.count) banks") needs attention",
+            Label(items.count == 1 ? "\(items[0].institutionName) needs attention" : "\(items.count) banks need attention",
                   systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
@@ -231,6 +231,7 @@ struct CategoryActivityView: View {
     var body: some View {
         let rows = store.txns.filter { t in
             t.date >= month && t.date <= month.lastOfMonth && !t.isTransfer
+                && store.account(t.accountID)?.hidden != true
                 && (categoryID == nil ? t.categoryID == nil && t.amountCents < 0 : t.categoryID == categoryID)
         }
         TransactionList(txns: rows, emptyTitle: "No transactions")
