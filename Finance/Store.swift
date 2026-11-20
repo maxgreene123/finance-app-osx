@@ -37,17 +37,29 @@ final class Store {
 
     init() {
         do {
-            let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-            db = try Database(path: dir.appending(path: "finance.db").path)
+            db = try Database(path: Self.dataDir().appending(path: "finance.db").path)
         } catch {
             db = try! Database.inMemory()
             notice = Notice(title: "Couldn't open your data", message: error.localizedDescription)
         }
-        isConnected = (try? Keychain.get(Keychain.accessURLKey)) != nil
+        isConnected = Keychain.exists(Keychain.accessURLKey)
         reload()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demo") && !hasData { loadDemo() }
+        #endif
+    }
+
+    /// On Mac, the desktop app's folder (`FINANCE_DATA_DIR` or
+    /// `~/.config/finance-app`), so its data carries over.
+    private static func dataDir() throws -> URL {
+        #if os(macOS)
+        let dir = ProcessInfo.processInfo.environment["FINANCE_DATA_DIR"].map { URL(filePath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/finance-app")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+        #else
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                           appropriateFor: nil, create: true)
         #endif
     }
 

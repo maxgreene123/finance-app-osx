@@ -1,4 +1,4 @@
-// Keychain storage for the SimpleFIN access URL. This device only.
+// Keychain storage for the SimpleFIN access URL. Same item as the desktop app.
 
 import Foundation
 import Security
@@ -31,6 +31,14 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Checks for the item without reading its secret, so macOS doesn't ask
+    /// for access just to show whether you're connected.
+    static func exists(_ key: String) -> Bool {
+        var query = base(key)
+        query[kSecReturnAttributes as String] = true
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
     static func set(_ key: String, _ value: String) throws {
         let data = Data(value.utf8)
         let update = [kSecValueData as String: data]
@@ -38,7 +46,9 @@ enum Keychain {
         if status == errSecItemNotFound {
             var add = base(key)
             add[kSecValueData as String] = data
+            #if os(iOS)
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #endif
             status = SecItemAdd(add as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw Failure(status: status) }

@@ -31,7 +31,7 @@ struct TransactionDetailView: View {
     private func content(_ txn: Txn) -> some View {
         let category = store.category(txn.categoryID)
         let account = store.account(txn.accountID)
-        return List {
+        return Form {
             Section {
                 VStack(spacing: 10) {
                     CategoryIcon(name: category?.name, size: 64)
@@ -62,8 +62,10 @@ struct TransactionDetailView: View {
                         Text(category?.name ?? "Uncategorized").foregroundStyle(.secondary)
                         Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
                     }
+                    .contentShape(.rect)
                 }
                 .tint(.primary)
+                .rowButtonStyle()
                 LabeledContent("Set by", value: sourceText(txn.categorySource))
             } footer: {
                 if txn.isTransfer {
@@ -90,8 +92,8 @@ struct TransactionDetailView: View {
                     .onSubmit { store.setNotes(txn, notes) }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationBarTitleDisplayMode(.inline)
+        .formStyle(.grouped)
+        .inlineTitle()
         .onAppear { notes = txn.notes ?? "" }
         .onDisappear { saveNotes(txn) }
         // The app can be closed from the background without onDisappear.
@@ -179,7 +181,7 @@ struct CategoryPicker: View {
             }
             .navigationTitle("Category")
             .noticeAlert()
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") { dismiss() }
@@ -199,6 +201,9 @@ struct CategoryPicker: View {
             }
         }
         .presentationDetents([.medium, .large])
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 520)
+        #endif
     }
 
     private func row(_ name: String, id: Int64) -> some View {
@@ -213,7 +218,9 @@ struct CategoryPicker: View {
                     Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor)
                 }
             }
+            .contentShape(.rect)
         }
         .tint(.primary)
+        .rowButtonStyle()
     }
 }

@@ -40,6 +40,7 @@ private struct FilterChips: View {
                         Button(f.rawValue) {
                             withAnimation(.snappy) { selection = f }
                         }
+                        .buttonStyle(.plain)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -120,7 +121,7 @@ struct TransactionList<Header: View>: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .groupedList()
     }
 
     private func row(_ t: Txn) -> some View {
@@ -146,7 +147,7 @@ struct TransactionRow: View {
         let category = store.category(txn.categoryID)
         HStack(spacing: 14) {
             if txn.pending {
-                IconTile(symbol: "dollarsign", color: Color(.systemGray3))
+                IconTile(symbol: "dollarsign", color: Color.mutedFill)
             } else {
                 CategoryIcon(name: category?.name)
             }

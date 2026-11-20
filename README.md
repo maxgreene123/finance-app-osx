@@ -1,13 +1,13 @@
-# Finance for iPhone
+# Finance for iPhone and Mac
 
-Personal finance app in Swift for iOS 26. It shows balances and spending and categorizes transactions automatically, like the desktop Finance app.
+Personal finance app in Swift for iOS 26 and macOS 26. It shows balances and spending and categorizes transactions automatically, like the desktop Finance app for Linux and Windows.
 
 ## Setup
 
 1. On [SimpleFIN Bridge](https://bridge.simplefin.org) ($1.50/month), add your banks and create an app connection. Copy the **setup token**.
-2. Open Finance, paste the token, and tap **Connect**. To look around first, tap **Try With Demo Data**.
+2. Open Finance, paste the token, and click **Connect**. To look around first, click **Try With Demo Data**.
 
-Finance syncs on launch when data is more than 4 hours old. Pull down to sync anytime.
+Finance syncs on launch when data is more than 4 hours old. On iPhone, pull down to sync. On Mac, press ⌘R.
 
 ## Categories
 
@@ -15,7 +15,9 @@ The first match wins: your manual choice, your rules, transfers, then the built-
 
 ## Data
 
-Finance keeps everything in `finance.db`, a SQLite file with the same schema as the desktop app. The SimpleFIN key is kept in the Keychain on this device only.
+Finance keeps everything in `finance.db`, a SQLite file with the same schema as the desktop app. The SimpleFIN key is kept in the Keychain.
+
+On Mac, the folder is `~/.config/finance-app`, the same as the desktop app, so its data and key carry over. Set `FINANCE_DATA_DIR` to use a different folder.
 
 ## Develop
 
@@ -28,6 +30,7 @@ cd Packages/FinanceCore && swift test   # tests
 
 ```sh
 ./scripts/build-ipa.sh                  # dist/Finance.ipa
+./scripts/build-mac.sh                  # dist/Finance.app, dist/Finance-mac.zip
 ```
 
-The `.ipa` is unsigned. Sign it with your own certificate before installing. The bundle ID is `io.github.maxgreene123.Finance`.
+The `.ipa` is unsigned. Sign it with your own certificate before installing. The Mac app is signed to run on this Mac only; re-sign it with your Developer ID to share it. The bundle ID is `io.github.maxgreene123.Finance`.

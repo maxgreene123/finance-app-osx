@@ -31,11 +31,9 @@ struct OverviewView: View {
             }
             .cardScreen()
             .refreshable { await store.sync() }
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Settings", systemImage: "gearshape") { showSettings = true }
-                }
+                SettingsToolbarItem(show: $showSettings)
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text(month.monthTitle).font(.headline)
@@ -43,7 +41,7 @@ struct OverviewView: View {
                     }
                     .contentTransition(.numericText())
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .primaryAction) {
                     Button("Previous month", systemImage: "chevron.left") { month = month.addingMonths(-1) }
                     Button("Next month", systemImage: "chevron.right") { month = month.addingMonths(1) }
                         .disabled(isCurrentMonth)
@@ -116,14 +114,14 @@ struct StackedBar: View {
         GeometryReader { geo in
             HStack(spacing: 2) {
                 if total <= 0 {
-                    Capsule().fill(Color(.tertiarySystemFill))
+                    Capsule().fill(Color.subtleFill)
                 } else {
                     ForEach(shown) { c in
                         Rectangle()
                             .fill(CategoryStyle.of(c.name).color)
                             .frame(width: max(2, geo.size.width * CGFloat(c.spentCents) / CGFloat(total)))
                     }
-                    if rest > 0 { Rectangle().fill(Color(.systemGray4)) }
+                    if rest > 0 { Rectangle().fill(Color.restFill) }
                 }
             }
             .clipShape(.rect(cornerRadius: 6, style: .continuous))

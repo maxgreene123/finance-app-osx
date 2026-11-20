@@ -46,9 +46,7 @@ struct AccountsView: View {
             .navigationTitle("Accounts")
             .refreshable { await store.sync() }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Settings", systemImage: "gearshape") { showSettings = true }
-                }
+                SettingsToolbarItem(show: $showSettings)
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .navigationDestination(for: Account.self) { AccountDetailView(accountID: $0.id) }
@@ -165,7 +163,7 @@ private struct NetWorthChart: View {
                 PointMark(x: .value("Day", p.day.date()), y: .value("Balance", Double(p.cents) / 100))
                     .symbol {
                         Circle().strokeBorder(tint, lineWidth: 2.5)
-                            .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                            .background(Circle().fill(Color.cardBackground))
                             .frame(width: 12, height: 12)
                     }
             }
@@ -201,7 +199,7 @@ struct RangePicker: View {
                         .padding(.vertical, 8)
                         .background {
                             if selection == r {
-                                Capsule().fill(Color(.tertiarySystemFill)).matchedGeometryEffect(id: "sel", in: ns)
+                                Capsule().fill(Color.subtleFill).matchedGeometryEffect(id: "sel", in: ns)
                             }
                         }
                         .contentShape(.capsule)
@@ -310,7 +308,7 @@ struct AccountDetailView: View {
                 }
             }
             .navigationTitle(account.name)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
         } else {
             ContentUnavailableView("Account removed", systemImage: "building.columns")
         }

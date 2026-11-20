@@ -111,7 +111,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 26, style: .continuous))
+            .background(Color.cardBackground, in: .rect(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -149,8 +149,62 @@ extension View {
     func noticeAlert() -> some View { modifier(NoticeAlert()) }
 
     func cardScreen() -> some View {
-        background(Color(.systemGroupedBackground))
+        background(Color.screenBackground)
     }
+
+    /// Small centered title on iPhone; Mac titles are already inline.
+    func inlineTitle() -> some View {
+        #if os(iOS)
+        navigationBarTitleDisplayMode(.inline)
+        #else
+        self
+        #endif
+    }
+
+    /// Mac draws buttons in forms with a border; rows should look like rows.
+    func rowButtonStyle() -> some View {
+        #if os(macOS)
+        buttonStyle(.plain)
+        #else
+        self
+        #endif
+    }
+
+    func groupedList() -> some View {
+        #if os(iOS)
+        listStyle(.insetGrouped)
+        #else
+        listStyle(.inset)
+        #endif
+    }
+}
+
+#if os(iOS)
+let thisDevice = "iPhone"
+#else
+let thisDevice = "Mac"
+#endif
+
+// System colors that differ between UIKit and AppKit.
+extension Color {
+    #if os(iOS)
+    static let screenBackground = Color(.systemGroupedBackground)
+    static let cardBackground = Color(.secondarySystemGroupedBackground)
+    static let subtleFill = Color(.tertiarySystemFill)
+    static let mutedFill = Color(.systemGray3)
+    static let restFill = Color(.systemGray4)
+    #else
+    // Like iOS grouped colors: cards a step lighter than the window.
+    static let screenBackground = Color(nsColor: NSColor(name: nil) {
+        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.11, alpha: 1) : NSColor(white: 0.95, alpha: 1)
+    })
+    static let cardBackground = Color(nsColor: NSColor(name: nil) {
+        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : .white
+    })
+    static let subtleFill = Color(nsColor: .tertiarySystemFill)
+    static let mutedFill = Color(nsColor: .systemGray)
+    static let restFill = Color(nsColor: .tertiaryLabelColor)
+    #endif
 }
 
 /// Inflows green, transfers muted.

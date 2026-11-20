@@ -48,7 +48,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Bank Connection")
                 } footer: {
-                    Text("The Bridge refreshes about once a day and returns up to 90 days of history. The access key is kept in the Keychain on this iPhone only.")
+                    Text("The Bridge refreshes about once a day and returns up to 90 days of history. The access key is kept in the Keychain on this \(thisDevice) only.")
                 }
 
                 Section("Categories") {
@@ -66,7 +66,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Data")
                 } footer: {
-                    Text("Everything is stored on this iPhone in a SQLite file that uses the same format as the desktop app.")
+                    Text("Everything is stored on this \(thisDevice) in a SQLite file that uses the same format as the desktop app.")
                 }
 
                 Section {
@@ -76,12 +76,15 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .noticeAlert()
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
+            .formStyle(.grouped)
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", systemImage: "checkmark") { dismiss() }
                 }
             }
+            #endif
             .confirmationDialog("Disconnect SimpleFIN?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect, Keep Data") { store.disconnect(erase: false) }
                 Button("Disconnect and Erase Data", role: .destructive) { store.disconnect(erase: true) }
@@ -94,9 +97,26 @@ struct SettingsView: View {
                     if !store.isConnected { dismiss() }
                 }
             } message: {
-                Text("Accounts, transactions, and rules are deleted from this iPhone. This can't be undone.")
+                Text("Accounts, transactions, and rules are deleted from this \(thisDevice). This can't be undone.")
             }
         }
+    }
+}
+
+/// Gear button: a sheet on iPhone, the Settings window on Mac.
+struct SettingsToolbarItem: ToolbarContent {
+    @Binding var show: Bool
+
+    var body: some ToolbarContent {
+        #if os(iOS)
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Settings", systemImage: "gearshape") { show = true }
+        }
+        #else
+        ToolbarItem(placement: .navigation) {
+            SettingsLink { Label("Settings", systemImage: "gearshape") }
+        }
+        #endif
     }
 }
 
@@ -105,10 +125,13 @@ struct SetupTokenField: View {
     @Binding var token: String
 
     var body: some View {
-        TextField("Paste setup token", text: $token, axis: .vertical)
+        TextField("Setup token", text: $token, prompt: Text("Paste setup token"), axis: .vertical)
+            .labelsHidden()
             .lineLimit(1...4)
             .font(.callout.monospaced())
+            #if os(iOS)
             .textInputAutocapitalization(.never)
+            #endif
             .autocorrectionDisabled()
         HStack {
             PasteButton(payloadType: String.self) { strings in
@@ -230,6 +253,7 @@ struct WelcomeView: View {
                     Text("Made-up accounts and a year of transactions. Connecting your banks replaces them.")
                 }
             }
+            .formStyle(.grouped)
         }
     }
 }
