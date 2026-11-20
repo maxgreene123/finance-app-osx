@@ -88,12 +88,33 @@ public struct Ledger: Sendable {
     public let netWorth: Cents
 
     /// Daily net worth from `from` to `today`, carrying each account's last
-    /// snapshot forward.
+    /// snapshot forward. Before an account's first snapshot, its balance is
+    /// walked back through its transactions, so a new connection has history.
     public func netWorthSeries(history: [BalancePoint], from: Day, today: Day) -> [NetWorthPoint] {
         let points = history.filter { visible.contains($0.accountID) }.sorted { $0.day < $1.day }
         let now = NetWorthPoint(day: today, cents: netWorth)
-        guard let first = points.first?.day, max(from, first) < today else { return [now] }
-        let start = max(from, first)
+        let posted = txns.filter { !$0.pending && visible.contains($0.accountID) }
+        let earliest = [points.first?.day, posted.lazy.map(\.date).min().map { $0 - 1 }].compactMap { $0 }.min()
+        guard let earliest, max(from, earliest) < today else { return [now] }
+        let start = max(from, earliest)
+
+        var anchor: [String: (day: Day, cents: Cents)] = [:]
+        for p in points where anchor[p.accountID] == nil { anchor[p.accountID] = (p.day, p.cents) }
+        for a in accounts where visible.contains(a.id) && anchor[a.id] == nil { anchor[a.id] = (today, a.balanceCents) }
+        var flows: [String: [Day: Cents]] = [:]
+        for t in posted where t.date > start { flows[t.accountID, default: [:]][t.date, default: 0] += t.amountCents }
+        var back = [Cents](repeating: 0, count: today - start)
+        for (id, a) in anchor {
+            let flow = flows[id] ?? [:]
+            var running = a.cents
+            var d = min(a.day, today)
+            while d > start {
+                running -= flow[d] ?? 0
+                d = d - 1
+                back[d - start] += running
+            }
+        }
+
         var last: [String: Cents] = [:]
         var total: Cents = 0
         var i = 0
@@ -107,7 +128,7 @@ public struct Ledger: Sendable {
                 last[p.accountID] = p.cents
                 i += 1
             }
-            out.append(NetWorthPoint(day: d, cents: total))
+            out.append(NetWorthPoint(day: d, cents: total + back[d - start]))
             d = d + 1
         }
         out.append(now)

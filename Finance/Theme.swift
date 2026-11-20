@@ -40,7 +40,7 @@ struct CategoryStyle {
         if let s = known[name] { return s }
         // Custom categories: a stable color from the name.
         let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
-        return .init(symbol: "tag.fill", color: palette[abs(hash) % palette.count])
+        return .init(symbol: "tag.fill", color: palette[Int(UInt(bitPattern: hash) % UInt(palette.count))])
     }
 }
 

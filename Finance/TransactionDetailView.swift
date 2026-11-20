@@ -5,6 +5,7 @@ import SwiftUI
 
 struct TransactionDetailView: View {
     @Environment(Store.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     let txnID: String
     @State private var notes = ""
     @State private var rulePrompt: RulePrompt?
@@ -91,7 +92,9 @@ struct TransactionDetailView: View {
         .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { notes = txn.notes ?? "" }
-        .onDisappear { if notes != (txn.notes ?? "") { store.setNotes(txn, notes) } }
+        .onDisappear { saveNotes(txn) }
+        // The app can be closed from the background without onDisappear.
+        .onChange(of: scenePhase) { _, phase in if phase != .active { saveNotes(txn) } }
         // A dialog can't present over a sheet that is still dismissing.
         .sheet(isPresented: $pickingCategory, onDismiss: {
             rulePrompt = queuedPrompt
@@ -116,6 +119,11 @@ struct TransactionDetailView: View {
         } message: { p in
             Text("\(p.others) other transaction\(p.others == 1 ? "" : "s") match. Your own choices are never changed.")
         }
+    }
+
+    private func saveNotes(_ txn: Txn) {
+        let clean = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean != (txn.notes ?? "") { store.setNotes(txn, clean) }
     }
 
     private func sourceText(_ s: CategorySource) -> String {

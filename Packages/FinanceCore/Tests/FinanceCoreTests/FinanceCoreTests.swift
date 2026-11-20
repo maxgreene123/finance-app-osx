@@ -283,6 +283,18 @@ private func fixture(_ name: String) throws -> AccountSet {
         #expect(series.count == 31)
         #expect(series.last?.cents == ledger.netWorth)
     }
+
+    @Test func netWorthWalksBackBeforeFirstSnapshot() {
+        let today = day("2026-11-19")
+        let ledger = Ledger(accounts: [sampleAccount("a1", "depository", 100000)],
+                            txns: [sampleTxn("t1", "a1", "2026-11-18", "Coffee", -2000),
+                                   sampleTxn("t2", "a1", "2026-11-17", "Paycheck", 50000)],
+                            categories: [])
+        let history = [BalancePoint(accountID: "a1", day: today, cents: 100000)]
+        let series = ledger.netWorthSeries(history: history, from: today - 30, today: today)
+        #expect(series.map(\.cents) == [52000, 102000, 100000, 100000])
+        #expect(series.first?.day == day("2026-11-16"))
+    }
 }
 
 @Suite struct TimestampTests {

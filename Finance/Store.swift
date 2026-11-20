@@ -205,7 +205,9 @@ final class Store {
         attempt("Couldn't update the account") { try db.setAccountHidden(account.id, hidden) }
     }
 
+    /// Adds a category, or returns the existing one with that name.
     func addCategory(_ name: String, kind: CategoryKind) -> Int64? {
+        if let c = categories.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return c.id }
         var id: Int64?
         attempt("Couldn't add the category") { id = try db.addCategory(name, kind: kind) }
         return id

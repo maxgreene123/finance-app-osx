@@ -62,27 +62,56 @@ struct NetWorthCard: View {
     let accountIDs: Set<String>?
     var title = "Net worth"
     @State private var range: ChartRange = .ytd
-    @State private var selectedDate: Date?
 
     var body: some View {
         let today = Day.today()
         let ledger = scopedLedger
         let history = accountIDs.map { ids in store.history.filter { ids.contains($0.accountID) } } ?? store.history
         let raw = ledger.netWorthSeries(history: history, from: range.start(today: today), today: today)
-        let series = Self.thinned(raw)
+
+        Card {
+            CardLabel(title: title, symbol: "chart.xyaxis.line")
+            NetWorthChart(series: Self.thinned(raw), first: raw.first?.cents ?? 0, current: ledger.netWorth)
+            RangePicker(selection: $range)
+        }
+        .animation(.snappy, value: range)
+    }
+
+    /// At most ~90 points, keeping the last: smoother line, fewer marks.
+    private static func thinned(_ series: [NetWorthPoint]) -> [NetWorthPoint] {
+        let step = (series.count + 89) / 90
+        guard step > 1 else { return series }
+        var out = stride(from: series.count - 1, through: 0, by: -step).map { series[$0] }
+        out.reverse()
+        return out
+    }
+
+    private var scopedLedger: Ledger {
+        guard let ids = accountIDs else { return store.ledger }
+        // A hidden account still charts its own balance.
+        let accounts = store.accounts.filter { ids.contains($0.id) }.map { var a = $0; a.hidden = false; return a }
+        return Ledger(accounts: accounts, txns: store.txns.filter { ids.contains($0.accountID) }, categories: [])
+    }
+}
+
+/// Headline and chart. Scrubbing only redraws this, not the series.
+private struct NetWorthChart: View {
+    let series: [NetWorthPoint]
+    let first: Cents
+    let current: Cents
+    @State private var selectedDate: Date?
+
+    var body: some View {
         let selected = selectedDate.flatMap { date in
             let d = Day(date)
             return series.min { abs($0.day - d) < abs($1.day - d) }
         }
-        let first = raw.first?.cents ?? 0
-        let current = ledger.netWorth
         let shown = selected?.cents ?? current
         let change = first == 0 ? nil : Double(current - first) / Double(abs(first))
         let up = current >= first
         let tint: Color = up ? .green : .red
 
-        Card {
-            CardLabel(title: title, symbol: "chart.xyaxis.line")
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(formatMoney(shown))
                     .font(.system(size: 34, weight: .bold, design: .rounded))
@@ -108,26 +137,7 @@ struct NetWorthCard: View {
             chart(series, selected: selected, tint: tint)
                 .frame(height: 150)
                 .padding(.vertical, 8)
-
-            RangePicker(selection: $range)
         }
-        .animation(.snappy, value: range)
-    }
-
-    /// At most ~90 points, keeping the last: smoother line, fewer marks.
-    private static func thinned(_ series: [NetWorthPoint]) -> [NetWorthPoint] {
-        let step = (series.count + 89) / 90
-        guard step > 1 else { return series }
-        var out = stride(from: series.count - 1, through: 0, by: -step).map { series[$0] }
-        out.reverse()
-        return out
-    }
-
-    private var scopedLedger: Ledger {
-        guard let ids = accountIDs else { return store.ledger }
-        // A hidden account still charts its own balance.
-        let accounts = store.accounts.filter { ids.contains($0.id) }.map { var a = $0; a.hidden = false; return a }
-        return Ledger(accounts: accounts, txns: [], categories: [])
     }
 
     private func chart(_ series: [NetWorthPoint], selected: NetWorthPoint?, tint: Color) -> some View {
@@ -245,22 +255,24 @@ struct AccountRow: View {
     let account: Account
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             IconTile(symbol: account.group.symbol, color: account.group.color)
             VStack(alignment: .leading, spacing: 2) {
-                Text(account.name).lineLimit(1)
-                Text([shortInstitution(account.institution), account.mask.map { "••\($0)" }]
-                        .compactMap { $0 }.joined(separator: " "))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Text(account.name).lineLimit(2)
+                // The mask stays visible; a long bank name truncates instead.
+                HStack(spacing: 4) {
+                    Text(shortInstitution(account.institution)).lineLimit(1)
+                    if let mask = account.mask { Text("••\(mask)").fixedSize() }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             Text(formatMoney(account.balanceCents))
                 .monospacedDigit()
                 .fontWeight(.semibold)
                 .foregroundStyle(account.balanceCents < 0 ? .red : .green)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

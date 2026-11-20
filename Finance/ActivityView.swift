@@ -114,7 +114,7 @@ struct TransactionList<Header: View>: View {
                     }
                 }
             }
-            ForEach(days.prefix(400), id: \.key) { day, rows in
+            ForEach(days, id: \.key) { day, rows in
                 Section(day.relativeTitle) {
                     ForEach(rows) { row($0) }
                 }

@@ -193,7 +193,13 @@ public struct Bridge: Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("0", forHTTPHeaderField: "Content-Length")
-        let (body, resp) = try await session.data(for: req)
+        let body: Data
+        let resp: URLResponse
+        do {
+            (body, resp) = try await session.data(for: req)
+        } catch {
+            throw BridgeError.other("Network error: \(error.localizedDescription)")
+        }
         switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200..<300: break
         case 403: throw BridgeError.other("This setup token was already used or is invalid. Create a new one.")
