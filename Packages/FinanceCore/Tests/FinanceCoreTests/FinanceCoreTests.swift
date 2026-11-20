@@ -282,6 +282,9 @@ private func fixture(_ name: String) throws -> AccountSet {
         let series = ledger.netWorthSeries(history: try db.balanceHistory(), from: today - 30, today: today)
         #expect(series.count == 31)
         #expect(series.last?.cents == ledger.netWorth)
+        // Cards are paid in full, so they never hold a credit.
+        let cards = Set(ledger.accounts.filter(\.isLiability).map(\.id))
+        #expect(try db.balanceHistory().allSatisfy { !cards.contains($0.accountID) || $0.cents <= 0 })
     }
 
     @Test func netWorthWalksBackBeforeFirstSnapshot() {

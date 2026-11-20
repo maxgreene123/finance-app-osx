@@ -22,9 +22,9 @@ public enum DemoData {
         Account(id: "demo:savings", institution: "Northwind Bank", name: "High-Yield Savings", mask: "8841",
                 kind: "depository", balanceCents: 11_550_00),
         Account(id: "demo:rewards", institution: "Harbor Card Services", name: "Everyday Rewards Card", mask: "1009",
-                kind: "credit", balanceCents: -370_20),
+                kind: "credit", balanceCents: 0),
         Account(id: "demo:travel", institution: "Harbor Card Services", name: "Travel Card", mask: "4417",
-                kind: "credit", balanceCents: -1_270_26),
+                kind: "credit", balanceCents: 0),
         Account(id: "demo:ira", institution: "Summit Investments", name: "Roth IRA", mask: "1940",
                 kind: "investment", balanceCents: 18_402_11),
     ]
@@ -35,9 +35,12 @@ public enum DemoData {
         var g = Generator(state: 0x5EED)
         var txns: [Txn] = []
         var n = 0
+        // What each card owes since its last payment.
+        var owed: [String: Cents] = ["demo:rewards": 0, "demo:travel": 0]
         func add(_ account: String, _ day: Day, _ name: String, _ cents: Cents, merchant: String? = nil,
                  pending: Bool = false) {
             n += 1
+            if !pending, let o = owed[account] { owed[account] = o - cents }
             txns.append(Txn(id: "\(account):D\(n)", accountID: account, date: day, name: name,
                             merchantName: merchant, amountCents: cents, pending: pending, source: source))
         }
@@ -71,14 +74,14 @@ public enum DemoData {
                 add("demo:checking", d, "ONLINE TRANSFER TO SAVINGS", -400_00)
                 add("demo:savings", d, "ONLINE TRANSFER FROM CHECKING", 400_00)
             }
-            // Card payments on the 20th.
+            // Cards are paid in full on the 20th.
             if dom == 20 {
-                let amt = g.cents(500_00, 1_400_00)
-                add("demo:checking", d, "HARBOR CARD EPAYMENT ACH PMT", -amt)
-                add("demo:rewards", d, "ONLINE PAYMENT - THANK YOU", amt)
-                let amt2 = g.cents(300_00, 900_00)
-                add("demo:checking", d, "HARBOR TRAVEL ACH PMT", -amt2)
-                add("demo:travel", d, "ONLINE PAYMENT - THANK YOU", amt2)
+                for (card, name) in [("demo:rewards", "HARBOR CARD EPAYMENT ACH PMT"), ("demo:travel", "HARBOR TRAVEL ACH PMT")]
+                where owed[card]! > 0 {
+                    let amt = owed[card]!
+                    add("demo:checking", d, name, -amt)
+                    add(card, d, "ONLINE PAYMENT - THANK YOU", amt)
+                }
             }
             if weekday == 0 || g.chance(0.12) {
                 let (raw, m) = g.pick(groceries)
@@ -107,6 +110,11 @@ public enum DemoData {
         add("demo:rewards", today, "TRADER JOE S #552", -46_20, merchant: "Trader Joe's", pending: true)
         add("demo:travel", today, "CHEBA HUT", -14_75, merchant: "Cheba Hut", pending: true)
 
+        let accounts = accounts.map { a in
+            var a = a
+            if let o = owed[a.id] { a.balanceCents = -o }
+            return a
+        }
         try db.transaction {
             for a in accounts { try db.upsertAccount(a) }
             for t in txns { try db.upsertTxn(t) }

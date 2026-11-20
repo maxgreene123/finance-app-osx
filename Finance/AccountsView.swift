@@ -107,7 +107,10 @@ private struct NetWorthChart: View {
             return series.min { abs($0.day - d) < abs($1.day - d) }
         }
         let shown = selected?.cents ?? current
-        let change = first == 0 ? nil : Double(current - first) / Double(abs(first))
+        // Percent only makes sense for positive balances; debts show the dollar change.
+        let change: String? = first > 0 && current >= 0
+            ? (Double(current - first) / Double(first)).formatted(.percent.precision(.fractionLength(1)))
+            : current == first ? nil : (current > first ? "+" : "") + formatMoneyShort(current - first)
         let up = current >= first
         let tint: Color = up ? .green : .red
 
@@ -120,7 +123,7 @@ private struct NetWorthChart: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 if let change, selected == nil {
-                    Label(change.formatted(.percent.precision(.fractionLength(1))),
+                    Label(change,
                           systemImage: up ? "arrow.up.right" : "arrow.down.right")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tint)

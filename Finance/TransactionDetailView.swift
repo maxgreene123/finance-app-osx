@@ -63,6 +63,7 @@ struct TransactionDetailView: View {
                         Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
+                .tint(.primary)
                 LabeledContent("Set by", value: sourceText(txn.categorySource))
             } footer: {
                 if txn.isTransfer {
@@ -208,8 +209,11 @@ struct CategoryPicker: View {
                 CategoryIcon(name: name, size: 30)
                 Text(name).foregroundStyle(.primary)
                 Spacer()
-                if id == selected { Image(systemName: "checkmark").fontWeight(.semibold) }
+                if id == selected {
+                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                }
             }
         }
+        .tint(.primary)
     }
 }

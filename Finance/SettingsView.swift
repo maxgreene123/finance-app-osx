@@ -15,8 +15,13 @@ struct SettingsView: View {
             Form {
                 Section {
                     if store.isConnected {
+                        // A Label here becomes the row's own icon and title and stretches the row.
                         LabeledContent("SimpleFIN") {
-                            Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                Text("Connected")
+                            }
+                            .foregroundStyle(.green)
                         }
                         if let last = store.lastSync {
                             LabeledContent("Last sync") { Text(last, format: .relative(presentation: .named)) }
@@ -55,7 +60,9 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button("Erase All Data", systemImage: "trash", role: .destructive) { confirmErase = true }
+                    Button(role: .destructive) { confirmErase = true } label: {
+                        Label("Erase All Data", systemImage: "trash").foregroundStyle(.red)
+                    }
                 } header: {
                     Text("Data")
                 } footer: {
@@ -125,6 +132,7 @@ struct SetupTokenField: View {
             .buttonStyle(.glassProminent)
             .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSyncing)
         }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         Link(destination: SimpleFIN.bridgeURL) {
             Label("Get a token at SimpleFIN Bridge", systemImage: "arrow.up.forward.app")
         }
