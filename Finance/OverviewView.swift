@@ -32,8 +32,13 @@ struct OverviewView: View {
             .cardScreen()
             .refreshable { await store.sync() }
             .inlineTitle()
+            #if os(macOS)
+            // The Mac toolbar has no room for a two-line title; use the window title.
+            .navigationTitle("\(month.monthTitle) \(month.yearTitle)")
+            #endif
             .toolbar {
                 SettingsToolbarItem(show: $showSettings)
+                #if os(iOS)
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text(month.monthTitle).font(.headline)
@@ -41,6 +46,7 @@ struct OverviewView: View {
                     }
                     .contentTransition(.numericText())
                 }
+                #endif
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Previous month", systemImage: "chevron.left") { month = month.addingMonths(-1) }
                     Button("Next month", systemImage: "chevron.right") { month = month.addingMonths(1) }
