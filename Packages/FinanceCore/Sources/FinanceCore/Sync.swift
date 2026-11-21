@@ -1,5 +1,4 @@
-// Pulls balances and transactions from SimpleFIN Bridge into SQLite, then
-// re-runs transfer detection and categorization.
+// SimpleFIN into SQLite, then transfer detection and categorization.
 
 import Foundation
 
@@ -132,8 +131,7 @@ public enum Sync {
         return max(Day(last, calendar: calendar) - overlapDays, earliest)
     }
 
-    /// Applies a fetched response and recomputes. Fetch is separate so the
-    /// database never crosses actors.
+    /// Applies a fetched response. Fetching is separate so the database stays on one actor.
     public static func finish(_ db: Database, _ set: AccountSet, windowStart: Day, today: Day) throws -> SyncReport {
         let report = try apply(db, set, windowStart: windowStart, today: today)
         try db.setMeta("last_sync", timestamp())

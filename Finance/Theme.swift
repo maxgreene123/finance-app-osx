@@ -127,8 +127,7 @@ struct CardLabel: View {
     }
 }
 
-/// Shows `Store.notice`. Sheets need their own: an alert can't present
-/// from under a sheet.
+/// Shows `Store.notice`. Sheets need their own; alerts can't present under one.
 private struct NoticeAlert: ViewModifier {
     @Environment(Store.self) private var store
 

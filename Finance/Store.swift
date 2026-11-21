@@ -49,8 +49,7 @@ final class Store {
         #endif
     }
 
-    /// On Mac, the desktop app's folder (`FINANCE_DATA_DIR` or
-    /// `~/.config/finance-app`), so its data carries over.
+    /// Mac: the desktop app's folder (`FINANCE_DATA_DIR` or `~/.config/finance-app`).
     private static func dataDir() throws -> URL {
         #if os(macOS)
         let dir = ProcessInfo.processInfo.environment["FINANCE_DATA_DIR"].map { URL(filePath: $0) }

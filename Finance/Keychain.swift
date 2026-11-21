@@ -31,8 +31,7 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    /// Checks for the item without reading its secret, so macOS doesn't ask
-    /// for access just to show whether you're connected.
+    /// Checks without reading the secret, so macOS doesn't prompt.
     static func exists(_ key: String) -> Bool {
         var query = base(key)
         query[kSecReturnAttributes as String] = true

@@ -1,10 +1,7 @@
-// Built-in merchant rules, generated from the desktop app's
-// src/categorize/defaults.rs. Patterns are normalized with `normalizeMerchant`
-// and matched on word boundaries; the longest matching pattern wins, so
-// "UBER EATS" beats "UBER".
+// Built-in merchant rules, from the desktop app's src/categorize/defaults.rs.
+// Matched on word boundaries; the longest wins ("UBER EATS" over "UBER").
 
 let defaultRules: [(String, Sign, String)] = [
-    // Income
     ("PAYROLL", .inflow, "Income"),
     ("DIRECT DEP", .inflow, "Income"),
     ("DIR DEP", .inflow, "Income"),
@@ -19,7 +16,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("REWARDS REDEMPTION", .inflow, "Income"),
     ("STATEMENT CREDIT", .inflow, "Income"),
     ("CASH DEPOSIT", .inflow, "Income"),
-    // Transfers and card payments
     ("AUTOPAY", .any, "Transfers"),
     ("AUTOMATIC PAYMENT", .any, "Transfers"),
     ("ONLINE PAYMENT", .any, "Transfers"),
@@ -43,13 +39,11 @@ let defaultRules: [(String, Sign, String)] = [
     ("PURCHASE INTO", .any, "Transfers"),
     ("REDEMPTION INTO", .any, "Transfers"),
     ("REDEMPTION FROM", .any, "Transfers"),
-    // Rent & Mortgage
     ("RENT PAYMENT", .outflow, "Rent & Mortgage"),
     ("BILT RENT", .outflow, "Rent & Mortgage"),
     ("MORTGAGE", .outflow, "Rent & Mortgage"),
     ("MTG PYMT", .outflow, "Rent & Mortgage"),
     ("RENT", .outflow, "Rent & Mortgage"),
-    // Groceries
     ("TRADER JOE'S", .any, "Groceries"),
     ("WHOLE FOODS", .any, "Groceries"),
     ("WHOLEFDS", .any, "Groceries"),
@@ -70,7 +64,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("INSTACART", .any, "Groceries"),
     ("COSTCO WHSE", .any, "Groceries"),
     ("SAMS CLUB", .any, "Groceries"),
-    // Dining
     ("DOORDASH", .any, "Dining"),
     ("UBER EATS", .any, "Dining"),
     ("GRUBHUB", .any, "Dining"),
@@ -112,7 +105,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("BEN & JERRYS", .any, "Dining"),
     ("CRUMBL", .any, "Dining"),
     ("CONCESSIONS", .outflow, "Dining"),
-    // Gas
     ("SHELL", .outflow, "Gas"),
     ("SHELL OIL", .outflow, "Gas"),
     ("EXXON", .outflow, "Gas"),
@@ -142,7 +134,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("RACEWAY", .outflow, "Gas"),
     ("QT", .outflow, "Gas"),
     ("BUC-EE'S", .outflow, "Gas"),
-    // Auto & Transport
     ("UBER", .any, "Auto & Transport"),
     ("LYFT", .any, "Auto & Transport"),
     ("PARKMOBILE", .any, "Auto & Transport"),
@@ -158,7 +149,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("MTA", .any, "Auto & Transport"),
     ("DMV", .any, "Auto & Transport"),
     ("CAR WASH", .any, "Auto & Transport"),
-    // Subscriptions
     ("NETFLIX", .any, "Subscriptions"),
     ("SPOTIFY", .any, "Subscriptions"),
     ("HULU", .any, "Subscriptions"),
@@ -186,7 +176,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("MULLVAD", .any, "Subscriptions"),
     ("NORDVPN", .any, "Subscriptions"),
     ("CHATGPT", .any, "Subscriptions"),
-    // Home
     ("HOME DEPOT", .any, "Home"),
     ("LOWE'S", .any, "Home"),
     ("LOWES", .any, "Home"),
@@ -194,7 +183,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("ACE HARDWARE", .any, "Home"),
     ("WAYFAIR", .any, "Home"),
     ("IKEA", .any, "Home"),
-    // Shopping
     ("AMAZON", .any, "Shopping"),
     ("AMZN", .any, "Shopping"),
     ("AMAZON.COM", .any, "Shopping"),
@@ -218,7 +206,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("NEWEGG", .any, "Shopping"),
     ("MICRO CENTER", .any, "Shopping"),
     ("COSTCO", .any, "Shopping"),
-    // Utilities
     ("COMCAST", .any, "Utilities"),
     ("XFINITY", .any, "Utilities"),
     ("VERIZON", .any, "Utilities"),
@@ -233,14 +220,12 @@ let defaultRules: [(String, Sign, String)] = [
     ("DOMINION ENERGY", .any, "Utilities"),
     ("GOOGLE FI", .any, "Utilities"),
     ("MINT MOBILE", .any, "Utilities"),
-    // Insurance
     ("GEICO", .any, "Insurance"),
     ("PROGRESSIVE", .any, "Insurance"),
     ("STATE FARM", .any, "Insurance"),
     ("ALLSTATE", .any, "Insurance"),
     ("LIBERTY MUTUAL", .any, "Insurance"),
     ("LEMONADE", .any, "Insurance"),
-    // Healthcare
     ("CVS", .any, "Healthcare"),
     ("CVS/PHARMACY", .any, "Healthcare"),
     ("WALGREENS", .any, "Healthcare"),
@@ -251,7 +236,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("QUEST DIAGNOSTICS", .any, "Healthcare"),
     ("DENTAL", .any, "Healthcare"),
     ("MEDICAL", .any, "Healthcare"),
-    // Entertainment
     ("STEAMGAMES", .any, "Entertainment"),
     ("STEAM PURCHASE", .any, "Entertainment"),
     ("PLAYSTATION", .any, "Entertainment"),
@@ -267,7 +251,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("XSOLLA", .any, "Entertainment"),
     ("EPIC GAMES", .any, "Entertainment"),
     ("RIOT GAMES", .any, "Entertainment"),
-    // Travel
     ("DELTA AIR", .any, "Travel"),
     ("UNITED AIRLINES", .any, "Travel"),
     ("AMERICAN AIRLINES", .any, "Travel"),
@@ -289,7 +272,6 @@ let defaultRules: [(String, Sign, String)] = [
     ("ENTERPRISE RENT", .any, "Travel"),
     ("AVIS", .any, "Travel"),
     ("AMTRAK", .any, "Travel"),
-    // Personal Care
     ("GREAT CLIPS", .any, "Personal Care"),
     ("SUPERCUTS", .any, "Personal Care"),
     ("SEPHORA", .any, "Personal Care"),
@@ -299,30 +281,24 @@ let defaultRules: [(String, Sign, String)] = [
     ("LA FITNESS", .any, "Personal Care"),
     ("ANYTIME FITNESS", .any, "Personal Care"),
     ("CLIMBING", .any, "Personal Care"),
-    // Education
     ("TUITION", .any, "Education"),
     ("COURSERA", .any, "Education"),
     ("UDEMY", .any, "Education"),
-    // Gifts & Donations
     ("GOFUNDME", .any, "Gifts & Donations"),
     ("DONATION", .any, "Gifts & Donations"),
     ("RED CROSS", .any, "Gifts & Donations"),
-    // Fees & Interest
     ("INTEREST CHARGE", .outflow, "Fees & Interest"),
     ("LATE FEE", .outflow, "Fees & Interest"),
     ("ANNUAL FEE", .outflow, "Fees & Interest"),
     ("MONTHLY SERVICE FEE", .outflow, "Fees & Interest"),
     ("FOREIGN TRANSACTION FEE", .outflow, "Fees & Interest"),
     ("OVERDRAFT", .outflow, "Fees & Interest"),
-    // Cash
     ("ATM WITHDRAWAL", .outflow, "Cash & ATM"),
     ("ATM CASH", .outflow, "Cash & ATM"),
     ("CASH WITHDRAWAL", .outflow, "Cash & ATM"),
-    // Pets
     ("PETCO", .any, "Pets"),
     ("PETSMART", .any, "Pets"),
     ("CHEWY", .any, "Pets"),
-    // Taxes
     ("IRS", .any, "Taxes"),
     ("US TREASURY", .any, "Taxes"),
     ("STATE TAX", .any, "Taxes"),

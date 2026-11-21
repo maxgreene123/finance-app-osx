@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds dist/Finance.app and dist/Finance-mac.zip, signed to run locally.
-# Re-sign with your Developer ID to share it.
+# Builds dist/Finance.app and Finance-mac.zip, signed for this Mac only.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

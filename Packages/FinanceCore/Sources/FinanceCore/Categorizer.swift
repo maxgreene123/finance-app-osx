@@ -1,9 +1,5 @@
-// Automatic categorization. Order, first match wins:
-// 1. user-set category (never changed)
-// 2. user rules, by priority
-// 3. detected transfers → Transfers
-// 4. built-in merchant rules (DefaultRules.swift)
-// 5. uncategorized
+// Categorization, first match wins: manual choice, user rules by priority,
+// transfers, built-in rules (DefaultRules.swift), else uncategorized.
 
 import Foundation
 

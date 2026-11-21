@@ -161,8 +161,7 @@ private func fixture(_ name: String) throws -> AccountSet {
 @Suite struct SyncTests {
     @Test func appliesBridgeDataAndMovesUserCategoryToPosted() throws {
         let db = try Database.inMemory()
-        // The fixtures' timestamps are local-day sensitive; use UTC like the
-        // Rust tests' CI.
+        // Fixture timestamps are day-sensitive: use UTC like the Rust tests.
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
         let first = try fixture("simplefin_1")

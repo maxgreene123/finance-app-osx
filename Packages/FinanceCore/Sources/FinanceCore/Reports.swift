@@ -87,9 +87,8 @@ public struct Ledger: Sendable {
     /// Sum of visible balances.
     public let netWorth: Cents
 
-    /// Daily net worth from `from` to `today`, carrying each account's last
-    /// snapshot forward. Before an account's first snapshot, its balance is
-    /// walked back through its transactions, so a new connection has history.
+    /// Daily net worth, carrying each account's last snapshot forward. Before
+    /// the first snapshot, balances are walked back through transactions.
     public func netWorthSeries(history: [BalancePoint], from: Day, today: Day) -> [NetWorthPoint] {
         let points = history.filter { visible.contains($0.accountID) }.sorted { $0.day < $1.day }
         let now = NetWorthPoint(day: today, cents: netWorth)

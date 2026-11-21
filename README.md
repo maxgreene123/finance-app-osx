@@ -1,6 +1,8 @@
 # Finance for iPhone and Mac
 
-Personal finance app in Swift for iOS 26 and macOS 26. It shows balances and spending and categorizes transactions automatically, like the desktop Finance app for Linux and Windows.
+Personal finance app in Swift for iOS 26 and macOS 26. It shows balances and spending and categorizes transactions automatically.
+
+Also available for [Linux](https://github.com/maxgreene123/finance-app) and [Windows](https://github.com/maxgreene123/finance-app-windows). All versions use the same data.
 
 ## Setup
 
@@ -11,13 +13,13 @@ Finance syncs on launch when data is more than 4 hours old. On iPhone, pull down
 
 ## Categories
 
-The first match wins: your manual choice, your rules, transfers, then the built-in merchant rules in `Packages/FinanceCore/Sources/FinanceCore/DefaultRules.swift`. When you change a category by hand, Finance offers to make it a rule. Transfers don't count as spending.
+The first match wins: your manual choice, your rules, transfers, then the built-in rules in `Packages/FinanceCore/Sources/FinanceCore/DefaultRules.swift`. When you change a category by hand, Finance offers to make it a rule. Transfers don't count as spending.
 
 ## Data
 
-Finance keeps everything in `finance.db`, a SQLite file with the same schema as the desktop app. The SimpleFIN key is kept in the Keychain.
+Data is in `finance.db`, a SQLite file with the same schema as the desktop apps. The SimpleFIN key is in the Keychain.
 
-On Mac, the folder is `~/.config/finance-app`, the same as the desktop app, so its data and key carry over. Set `FINANCE_DATA_DIR` to use a different folder.
+On Mac, the folder is `~/.config/finance-app`, as in the desktop app, so desktop data and its key carry over. Set `FINANCE_DATA_DIR` to use another folder.
 
 ## Develop
 
@@ -29,8 +31,8 @@ cd Packages/FinanceCore && swift test   # tests
 ## Build
 
 ```sh
-./scripts/build-ipa.sh                  # dist/Finance.ipa
+./scripts/build-ipa.sh                  # dist/Finance.ipa (unsigned)
 ./scripts/build-mac.sh                  # dist/Finance.app, dist/Finance-mac.zip
 ```
 
-The `.ipa` is unsigned. Sign it with your own certificate before installing. The Mac app is signed to run on this Mac only; re-sign it with your Developer ID to share it. The bundle ID is `io.github.maxgreene123.Finance`.
+Sign the `.ipa` with your own certificate before installing. The Mac app runs on this Mac only; re-sign it with your Developer ID to share it. The bundle ID is `io.github.maxgreene123.Finance`.
