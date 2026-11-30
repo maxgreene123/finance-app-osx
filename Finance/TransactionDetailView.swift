@@ -159,24 +159,47 @@ struct CategoryPicker: View {
     @Environment(\.dismiss) private var dismiss
     let selected: Int64?
     let choose: (Int64?) -> Void
-    @State private var newName = ""
-    @State private var adding = false
+    @State private var query = ""
+    @State private var editing: EditTarget?
+    @State private var createdID: Int64?
+
+    /// What the editor sheet is open for.
+    private enum EditTarget: Identifiable {
+        case new(name: String)
+        case icon(FinanceCore.Category)
+
+        var id: String {
+            switch self {
+            case .new: "new"
+            case .icon(let c): "icon-\(c.id)"
+            }
+        }
+    }
 
     var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let shown = q.isEmpty ? store.categories : store.categories.filter { $0.name.localizedCaseInsensitiveContains(q) }
         NavigationStack {
             List {
+                SearchRow(prompt: "Search categories", text: $query)
+                if shown.isEmpty {
+                    ContentUnavailableView.search(text: q)
+                        .listRowBackground(Color.clear)
+                }
                 ForEach([CategoryKind.expense, .income, .transfer], id: \.self) { kind in
-                    let cats = store.categories.filter { $0.kind == kind }
+                    let cats = shown.filter { $0.kind == kind }
                     if !cats.isEmpty {
                         Section(kind == .expense ? "Spending" : kind == .income ? "Income" : "Transfers") {
-                            ForEach(cats) { c in row(c.name, id: c.id) }
+                            ForEach(cats) { c in row(c) }
                         }
                     }
                 }
-                Section {
-                    Button("Automatic", systemImage: "wand.and.stars") { choose(nil) }
-                } footer: {
-                    Text("Clears your choice so rules and built-in merchant matching decide.")
+                if q.isEmpty {
+                    Section {
+                        Button("Automatic", systemImage: "wand.and.stars") { choose(nil) }
+                    } footer: {
+                        Text("Clears your choice so rules and built-in merchant matching decide. To change a category's icon, \(longPress) it.")
+                    }
                 }
             }
             .navigationTitle("Category")
@@ -187,17 +210,20 @@ struct CategoryPicker: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Category", systemImage: "plus") { adding = true }
+                    Button("New Category", systemImage: "plus") { editing = .new(name: q) }
                 }
             }
-            .alert("New Category", isPresented: $adding) {
-                TextField("Name", text: $newName)
-                Button("Add") {
-                    let name = newName.trimmingCharacters(in: .whitespaces)
-                    newName = ""
-                    if !name.isEmpty, let id = store.addCategory(name, kind: .expense) { choose(id) }
+            // Choose after the editor closes; this sheet closes with the choice.
+            .sheet(item: $editing, onDismiss: {
+                if let id = createdID {
+                    createdID = nil
+                    choose(id)
                 }
-                Button("Cancel", role: .cancel) { newName = "" }
+            }) { target in
+                switch target {
+                case .new(let name): CategoryEditor(category: nil, name: name) { createdID = $0 }
+                case .icon(let c): CategoryEditor(category: c)
+                }
             }
         }
         .presentationDetents([.medium, .large])
@@ -206,15 +232,23 @@ struct CategoryPicker: View {
         #endif
     }
 
-    private func row(_ name: String, id: Int64) -> some View {
+    private var longPress: String {
+        #if os(iOS)
+        "touch and hold"
+        #else
+        "Control-click"
+        #endif
+    }
+
+    private func row(_ c: FinanceCore.Category) -> some View {
         Button {
-            choose(id)
+            choose(c.id)
         } label: {
             HStack(spacing: 14) {
-                CategoryIcon(name: name, size: 30)
-                Text(name).foregroundStyle(.primary)
+                CategoryIcon(name: c.name, size: 30)
+                Text(c.name).foregroundStyle(.primary)
                 Spacer()
-                if id == selected {
+                if c.id == selected {
                     Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor)
                 }
             }
@@ -222,5 +256,8 @@ struct CategoryPicker: View {
         }
         .tint(.primary)
         .rowButtonStyle()
+        .contextMenu {
+            Button("Change Icon…", systemImage: "square.grid.2x2") { editing = .icon(c) }
+        }
     }
 }

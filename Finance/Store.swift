@@ -19,6 +19,8 @@ final class Store {
     private(set) var isDemo = false
     private(set) var ledger = Ledger(accounts: [], txns: [], categories: [])
     private(set) var pendingCount = 0
+    /// Icons picked for categories, by category name.
+    private(set) var categoryIcons: [String: String] = [:]
     var notice: Notice?
 
     struct Notice: Identifiable {
@@ -81,6 +83,8 @@ final class Store {
             history = try db.balanceHistory()
             lastSync = try db.meta("last_sync").flatMap(parseTimestamp)
             isDemo = try db.meta("demo") == "1"
+            categoryIcons = try db.meta(Self.iconsKey)
+                .flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
         } catch {
             notice = Notice(title: "Couldn't read your data", message: error.localizedDescription)
         }
@@ -222,5 +226,19 @@ final class Store {
         var id: Int64?
         attempt("Couldn't add the category") { id = try db.addCategory(name, kind: kind) }
         return id
+    }
+
+    /// Kept as JSON in `meta`, so the categories table stays in the desktop app's format.
+    private static let iconsKey = "category_icons"
+
+    /// Sets a category's icon; nil goes back to the built-in one.
+    func setIcon(_ symbol: String?, for name: String) {
+        var icons = categoryIcons
+        icons[name] = symbol
+        attempt("Couldn't save the icon") {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            try db.setMeta(Self.iconsKey, String(decoding: try encoder.encode(icons), as: UTF8.self))
+        }
     }
 }

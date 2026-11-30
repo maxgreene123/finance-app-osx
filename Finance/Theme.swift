@@ -80,12 +80,13 @@ struct IconTile: View {
 }
 
 struct CategoryIcon: View {
+    @Environment(Store.self) private var store
     let name: String?
     var size: CGFloat = 34
 
     var body: some View {
         let s = CategoryStyle.of(name)
-        IconTile(symbol: s.symbol, color: s.color, size: size)
+        IconTile(symbol: name.flatMap { store.categoryIcons[$0] } ?? s.symbol, color: s.color, size: size)
     }
 }
 
