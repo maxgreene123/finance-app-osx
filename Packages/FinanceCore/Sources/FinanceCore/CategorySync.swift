@@ -1,0 +1,164 @@
+// Category edits shared between devices through files in a synced folder, such as one in
+// iCloud Drive. Each device writes only its own file. Merging keeps the newest value of
+// each key, so devices agree whatever order the files arrive in. Bank data isn't shared:
+// each device gets it from SimpleFIN.
+//
+// Keys:
+//   category:<name>  custom category → kind
+//   icon:<name>      category → SF Symbol
+//   rule:<identity>  rule → category name
+//   txn:<id>         transaction → category picked by hand
+// Categories go by name because their ids differ between databases. Transactions go by
+// id, which comes from SimpleFIN.
+
+import Foundation
+
+public enum CategorySync {
+    /// One synced value. A nil value means removed: a cleared choice or a deleted rule.
+    public struct Entry: Codable, Equatable, Sendable {
+        public var value: String?
+        /// Seconds since 1970.
+        public var time: Double
+        public var device: String
+
+        public init(value: String?, time: Double, device: String) {
+            self.value = value
+            self.time = time
+            self.device = device
+        }
+
+        /// Ties go to the higher device id, so every device picks the same winner.
+        func isNewer(than other: Entry) -> Bool {
+            time != other.time ? time > other.time : device > other.device
+        }
+    }
+
+    /// What a device writes to the shared folder.
+    public struct File: Codable, Sendable {
+        public var version = 1
+        public var device: String
+        public var entries: [String: Entry]
+
+        public init(device: String, entries: [String: Entry]) {
+            self.device = device
+            self.entries = entries
+        }
+    }
+
+    /// What a device keeps between syncs.
+    public struct State: Codable, Sendable {
+        /// The newest known value of every key, from any device.
+        public var entries: [String: Entry] = [:]
+        /// This device's values after its last sync, to tell which ones changed since.
+        public var observed: [String: String] = [:]
+
+        public init() {}
+    }
+
+    /// This device's synced values, read from the database.
+    public static func snapshot(_ db: Database) throws -> [String: String] {
+        let categories = try db.categories()
+        let names = Dictionary(categories.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let builtIn = Set(defaultCategories.map(\.0))
+        var out: [String: String] = [:]
+        for c in categories where !builtIn.contains(c.name) {
+            out["category:" + c.name] = c.kind.rawValue
+        }
+        for (name, symbol) in try db.categoryIcons() {
+            out["icon:" + name] = symbol
+        }
+        // Newest rule first, so it wins over an older one with the same identity.
+        for r in try db.rules() {
+            if let name = names[r.categoryID], out[ruleKey(r)] == nil { out[ruleKey(r)] = name }
+        }
+        for t in try db.allTxns() where t.categorySource == .user {
+            if let id = t.categoryID, let name = names[id] { out["txn:" + t.id] = name }
+        }
+        return out
+    }
+
+    /// Records this device's changes since the last sync, then takes the newest value of each
+    /// key from `remote`. Returns the values this device's database must change to.
+    public static func merge(_ state: inout State, local: [String: String], remote: [File],
+                             device: String, now: Date = Date()) -> [String: String?] {
+        let time = now.timeIntervalSince1970
+        for key in Set(local.keys).union(state.observed.keys) where local[key] != state.observed[key] {
+            state.entries[key] = Entry(value: local[key], time: time, device: device)
+        }
+        for file in remote where file.device != device {
+            for (key, entry) in file.entries where state.entries[key].map({ entry.isNewer(than: $0) }) ?? true {
+                state.entries[key] = entry
+            }
+        }
+        var changes: [String: String?] = [:]
+        for (key, entry) in state.entries where entry.value != local[key] {
+            changes[key] = .some(entry.value)
+        }
+        return changes
+    }
+
+    /// Writes merged values into the database and re-runs categorization. A choice for a
+    /// transaction this device doesn't have yet waits until it arrives from SimpleFIN.
+    public static func apply(_ changes: [String: String?], to db: Database) throws {
+        guard !changes.isEmpty else { return }
+        try db.transaction {
+            var ids = Dictionary(try db.categories().map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
+            func categoryID(_ name: String, kind: CategoryKind = .expense) throws -> Int64 {
+                if let id = ids[name] { return id }
+                let id = try db.addCategory(name, kind: kind)
+                ids[name] = id
+                return id
+            }
+            // Categories first, so rules and choices that use them get the right kind.
+            for (key, value) in changes {
+                if let name = key.strippingPrefix("category:"), let value = value {
+                    _ = try categoryID(name, kind: .parse(value))
+                }
+            }
+            var icons = try db.categoryIcons()
+            let rulesByKey = Dictionary(grouping: try db.rules(), by: ruleKey)
+            for (key, value) in changes {
+                if let name = key.strippingPrefix("icon:") {
+                    icons[name] = value
+                } else if key.hasPrefix("rule:"), let rule = parseRuleKey(key) {
+                    for old in rulesByKey[key] ?? [] { try db.deleteRule(old.id) }
+                    if let value {
+                        var r = rule
+                        r.categoryID = try categoryID(value)
+                        try db.addRule(r)
+                    }
+                } else if let id = key.strippingPrefix("txn:"), try db.txn(id) != nil {
+                    if let value {
+                        try db.setTxnCategory(id, try categoryID(value), source: .user)
+                    } else {
+                        try db.setTxnCategory(id, nil, source: .none)
+                    }
+                }
+            }
+            try db.setCategoryIcons(icons)
+        }
+        try Categorizer.applyAll(db)
+    }
+
+    /// A rule's identity, without its category. The pattern goes last because it may contain "|".
+    static func ruleKey(_ r: Rule) -> String {
+        let parts = [r.field.rawValue, r.matchType.rawValue, r.accountID ?? "",
+                     r.minCents.map(String.init) ?? "", r.maxCents.map(String.init) ?? "", r.pattern]
+        return "rule:" + parts.joined(separator: "|")
+    }
+
+    static func parseRuleKey(_ key: String) -> Rule? {
+        guard let body = key.strippingPrefix("rule:") else { return nil }
+        let p = body.split(separator: "|", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 6, !p[5].isEmpty else { return nil }
+        return Rule(field: .parse(p[0]), matchType: .parse(p[1]), pattern: p[5],
+                    accountID: p[2].isEmpty ? nil : p[2], minCents: Int64(p[3]), maxCents: Int64(p[4]),
+                    categoryID: 0)
+    }
+}
+
+private extension String {
+    func strippingPrefix(_ prefix: String) -> String? {
+        hasPrefix(prefix) ? String(dropFirst(prefix.count)) : nil
+    }
+}

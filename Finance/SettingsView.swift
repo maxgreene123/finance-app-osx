@@ -2,6 +2,7 @@
 
 import FinanceCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(Store.self) private var store
@@ -9,6 +10,7 @@ struct SettingsView: View {
     @State private var token = ""
     @State private var confirmDisconnect = false
     @State private var confirmErase = false
+    @State private var choosingFolder = false
 
     var body: some View {
         NavigationStack {
@@ -51,6 +53,32 @@ struct SettingsView: View {
                     Text("The Bridge refreshes about once a day and returns up to 90 days of history. The access key is kept in the Keychain on this \(thisDevice) only.")
                 }
 
+                Section {
+                    if let folder = store.cloudFolderName {
+                        LabeledContent("Folder", value: folder)
+                        if let error = store.cloudError {
+                            Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        } else if let last = store.lastCloudSync {
+                            LabeledContent("Last sync") { Text(last, format: .relative(presentation: .named)) }
+                        }
+                        Button {
+                            Task { await store.cloudSync() }
+                        } label: {
+                            Label(store.isCloudSyncing ? "Syncing…" : "Sync Categories Now",
+                                  systemImage: "arrow.triangle.2.circlepath.icloud")
+                        }
+                        .disabled(store.isCloudSyncing)
+                        Button("Change Folder…", systemImage: "folder") { choosingFolder = true }
+                        Button("Stop Syncing", role: .destructive) { store.stopCloudSync() }
+                    } else {
+                        Button("Choose Folder…", systemImage: "folder.badge.plus") { choosingFolder = true }
+                    }
+                } header: {
+                    Text("Sync Between Devices")
+                } footer: {
+                    Text("Choose the same iCloud Drive folder on your Mac and iPhone. Custom categories, icons, rules, and categories you pick by hand sync between them. Each device still gets bank data from SimpleFIN itself.")
+                }
+
                 Section("Categories") {
                     NavigationLink {
                         RulesView()
@@ -85,6 +113,13 @@ struct SettingsView: View {
                 }
             }
             #endif
+            .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case .success(let url): Task { await store.setCloudFolder(url) }
+                case .failure(let error):
+                    store.notice = Store.Notice(title: "Couldn't use that folder", message: error.localizedDescription)
+                }
+            }
             .confirmationDialog("Disconnect SimpleFIN?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect, Keep Data") { store.disconnect(erase: false) }
                 Button("Disconnect and Erase Data", role: .destructive) { store.disconnect(erase: true) }
@@ -97,7 +132,7 @@ struct SettingsView: View {
                     if !store.isConnected { dismiss() }
                 }
             } message: {
-                Text("Accounts, transactions, and rules are deleted from this \(thisDevice). This can't be undone.")
+                Text("Accounts, transactions, and rules are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.")
             }
         }
     }

@@ -15,6 +15,10 @@ Finance syncs on launch when data is more than 4 hours old. On iPhone, pull down
 
 The first match wins: your manual choice, your rules, transfers, then the built-in rules in `Packages/FinanceCore/Sources/FinanceCore/DefaultRules.swift`. When you change a category by hand, Finance offers to make it a rule. Transfers don't count as spending.
 
+## Sync between devices
+
+In Settings, under **Sync Between Devices**, choose the same iCloud Drive folder on your Mac and iPhone. Custom categories, icons, rules, and categories you pick by hand sync through it, and the newest change wins. Each device keeps its own SimpleFIN connection for bank data. Each device writes `finance-sync-<device id>.json` to the folder and keeps its sync state in `cloud-sync.json` next to `finance.db`.
+
 ## Data
 
 Data is in `finance.db`, a SQLite file with the same schema as the desktop apps. The SimpleFIN key is in the Keychain.

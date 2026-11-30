@@ -294,6 +294,19 @@ public final class Database {
         return lastInsertID
     }
 
+    /// Icons picked for categories, by category name. Kept as JSON in `meta`, so the
+    /// categories table stays in the desktop app's format.
+    public func categoryIcons() throws -> [String: String] {
+        guard let raw = try meta("category_icons") else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+    }
+
+    public func setCategoryIcons(_ icons: [String: String]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try setMeta("category_icons", String(decoding: try encoder.encode(icons), as: UTF8.self))
+    }
+
     // MARK: items
 
     public func upsertItem(id: String, institutionID: String?, name: String) throws {

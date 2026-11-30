@@ -21,6 +21,10 @@ final class Store {
     private(set) var pendingCount = 0
     /// Icons picked for categories, by category name.
     private(set) var categoryIcons: [String: String] = [:]
+    private(set) var cloudFolderName: String?
+    private(set) var lastCloudSync: Date?
+    private(set) var cloudError: String?
+    private(set) var isCloudSyncing = false
     var notice: Notice?
 
     struct Notice: Identifiable {
@@ -30,6 +34,11 @@ final class Store {
     }
 
     @ObservationIgnored private let db: Database
+    /// Sync settings live next to finance.db, since the merge state describes that database.
+    @ObservationIgnored private let cloudConfigURL: URL?
+    @ObservationIgnored private var cloud = CloudSyncConfig()
+    @ObservationIgnored private var pendingCloudSync: Task<Void, Never>?
+    @ObservationIgnored private var cloudSyncAgain = false
     @ObservationIgnored private var categoryByID: [Int64: FinanceCore.Category] = [:]
     @ObservationIgnored private var accountByID: [String: Account] = [:]
     @ObservationIgnored private var names: [String: String] = [:]
@@ -39,13 +48,17 @@ final class Store {
 
     init() {
         do {
-            db = try Database(path: Self.dataDir().appending(path: "finance.db").path)
+            let dir = try Self.dataDir()
+            db = try Database(path: dir.appending(path: "finance.db").path)
+            cloudConfigURL = dir.appending(path: "cloud-sync.json")
         } catch {
             db = try! Database.inMemory()
+            cloudConfigURL = nil
             notice = Notice(title: "Couldn't open your data", message: error.localizedDescription)
         }
         isConnected = Keychain.exists(Keychain.accessURLKey)
         reload()
+        loadCloudConfig()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demo") && !hasData { loadDemo() }
         #endif
@@ -83,8 +96,7 @@ final class Store {
             history = try db.balanceHistory()
             lastSync = try db.meta("last_sync").flatMap(parseTimestamp)
             isDemo = try db.meta("demo") == "1"
-            categoryIcons = try db.meta(Self.iconsKey)
-                .flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
+            categoryIcons = try db.categoryIcons()
         } catch {
             notice = Notice(title: "Couldn't read your data", message: error.localizedDescription)
         }
@@ -138,10 +150,16 @@ final class Store {
             notice = Notice(title: "Sync failed", message: error.localizedDescription)
         }
         reload()
+        // Category choices from other devices can be for transactions that just arrived.
+        await cloudSync()
     }
 
     func syncIfStale() async {
-        if lastSync.map({ Date().timeIntervalSince($0) > Self.autoSyncAge }) ?? true { await sync() }
+        if isConnected, lastSync.map({ Date().timeIntervalSince($0) > Self.autoSyncAge }) ?? true {
+            await sync()
+        } else {
+            await cloudSync()
+        }
     }
 
     private func runSync(_ bridge: Bridge) async throws {
@@ -167,14 +185,17 @@ final class Store {
             isConnected = false
             if erase { try db.eraseAll() }
         }
+        if erase { stopCloudSync() }
     }
 
     func loadDemo() {
         attempt("Couldn't load demo data") { try DemoData.load(into: db) }
     }
 
+    /// Also stops syncing, so the other devices' categories don't come back.
     func eraseAll() {
         attempt("Couldn't erase data") { try db.eraseAll() }
+        stopCloudSync()
     }
 
     // MARK: Edits
@@ -186,6 +207,7 @@ final class Store {
             try db.setTxnCategory(txn.id, categoryID, source: categoryID == nil ? .none : .user)
             if categoryID == nil { try Categorizer.applyAll(db) }
         }
+        scheduleCloudSync()
         let pattern = learnPattern(txn)
         guard categoryID != nil, !pattern.isEmpty else { return nil }
         let alreadyRule = rules.contains { normalizeMerchant($0.pattern) == pattern && $0.categoryID == categoryID }
@@ -203,6 +225,7 @@ final class Store {
 
     func addRule(pattern: String, categoryID: Int64) {
         attempt("Couldn't add the rule") { try Categorizer.addContainsRule(db, pattern: pattern, categoryID: categoryID) }
+        scheduleCloudSync()
     }
 
     func deleteRule(_ rule: Rule) {
@@ -210,6 +233,7 @@ final class Store {
             try db.deleteRule(rule.id)
             try Categorizer.applyAll(db)
         }
+        scheduleCloudSync()
     }
 
     func setNotes(_ txn: Txn, _ notes: String) {
@@ -225,20 +249,108 @@ final class Store {
         if let c = categories.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return c.id }
         var id: Int64?
         attempt("Couldn't add the category") { id = try db.addCategory(name, kind: kind) }
+        scheduleCloudSync()
         return id
     }
-
-    /// Kept as JSON in `meta`, so the categories table stays in the desktop app's format.
-    private static let iconsKey = "category_icons"
 
     /// Sets a category's icon; nil goes back to the built-in one.
     func setIcon(_ symbol: String?, for name: String) {
         var icons = categoryIcons
         icons[name] = symbol
-        attempt("Couldn't save the icon") {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            try db.setMeta(Self.iconsKey, String(decoding: try encoder.encode(icons), as: UTF8.self))
+        attempt("Couldn't save the icon") { try db.setCategoryIcons(icons) }
+        scheduleCloudSync()
+    }
+
+    // MARK: Sync between devices
+
+    var isCloudSyncOn: Bool { cloudFolderName != nil }
+
+    private func loadCloudConfig() {
+        guard let url = cloudConfigURL, let data = try? Data(contentsOf: url),
+              let config = try? JSONDecoder().decode(CloudSyncConfig.self, from: data)
+        else { return }
+        cloud = config
+        cloudFolderName = config.folderName
+        lastCloudSync = config.lastSync
+    }
+
+    private func saveCloudConfig() throws {
+        guard let url = cloudConfigURL else { return }
+        try JSONEncoder().encode(cloud).write(to: url, options: .atomic)
+    }
+
+    /// Starts syncing through a folder the person picked.
+    func setCloudFolder(_ url: URL) async {
+        do {
+            cloud.folderBookmark = try CloudFolder.bookmark(url)
+            cloud.folderName = url.lastPathComponent
+            try saveCloudConfig()
+            cloudFolderName = cloud.folderName
+            cloudError = nil
+        } catch {
+            notice = Notice(title: "Couldn't use that folder", message: error.localizedDescription)
+            return
+        }
+        await cloudSync()
+    }
+
+    /// Stops syncing. Joining again later starts over, with this device's values as the newest.
+    func stopCloudSync() {
+        pendingCloudSync?.cancel()
+        cloud = CloudSyncConfig(device: cloud.device)
+        try? saveCloudConfig()
+        cloudFolderName = nil
+        lastCloudSync = nil
+        cloudError = nil
+    }
+
+    /// Syncs a moment after an edit, so a run of edits syncs once.
+    private func scheduleCloudSync() {
+        guard isCloudSyncOn else { return }
+        pendingCloudSync?.cancel()
+        pendingCloudSync = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { await cloudSync() }
+        }
+    }
+
+    /// Shares category edits with the other devices. Quietly does nothing when sync is off.
+    func cloudSync() async {
+        guard isCloudSyncOn, !isDemo, let bookmark = cloud.folderBookmark else { return }
+        guard !isCloudSyncing else {
+            cloudSyncAgain = true
+            return
+        }
+        isCloudSyncing = true
+        defer { isCloudSyncing = false }
+        do {
+            guard let resolved = CloudFolder.resolve(bookmark) else { throw CloudFolder.Missing() }
+            let folder = resolved.url
+            if resolved.isStale { cloud.folderBookmark = try? CloudFolder.bookmark(folder) }
+            // No transactions means this database is new or was erased elsewhere, not that
+            // every choice was removed by hand.
+            if txns.isEmpty { cloud.state.observed = [:] }
+            let device = cloud.device
+            let remote = try await CloudFolder.read(folder, except: device)
+            var state = cloud.state
+            let changes = CategorySync.merge(&state, local: try CategorySync.snapshot(db), remote: remote,
+                                             device: device)
+            try CategorySync.apply(changes, to: db)
+            state.observed = try CategorySync.snapshot(db)
+            cloud.state = state
+            cloud.lastSync = Date()
+            try saveCloudConfig()
+            if !changes.isEmpty { reload() }
+            try await CloudFolder.write(CategorySync.File(device: device, entries: state.entries), to: folder)
+            lastCloudSync = cloud.lastSync
+            cloudError = nil
+        } catch {
+            cloudError = error.localizedDescription
+        }
+        if cloudSyncAgain {
+            cloudSyncAgain = false
+            isCloudSyncing = false
+            await cloudSync()
         }
     }
 }
