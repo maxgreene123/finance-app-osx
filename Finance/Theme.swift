@@ -128,18 +128,32 @@ struct CardLabel: View {
 }
 
 /// Shows `Store.notice`. Sheets need their own; alerts can't present under one.
+/// Only an active window takes a new notice, so on Mac it shows once, in the window in use.
 private struct NoticeAlert: ViewModifier {
     @Environment(Store.self) private var store
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var shown: Store.Notice?
 
     func body(content: Content) -> some View {
-        @Bindable var store = store
-        content.alert(store.notice?.title ?? "", isPresented: Binding(
-            get: { store.notice != nil },
-            set: { if !$0 { store.notice = nil } }
-        ), presenting: store.notice) { _ in
-            Button("OK") {}
-        } message: { n in
-            Text(n.message)
+        content
+            .alert(shown?.title ?? "", isPresented: Binding(
+                get: { shown != nil },
+                set: { if !$0 { shown = nil; store.notice = nil } }
+            ), presenting: shown) { _ in
+                Button("OK") {}
+            } message: { n in
+                Text(n.message)
+            }
+            .onChange(of: store.notice?.id, initial: true) { update() }
+            .onChange(of: appearsActive) { update() }
+    }
+
+    /// Kept once shown, so the alert stays up if the window stops looking active.
+    private func update() {
+        if store.notice == nil {
+            shown = nil
+        } else if appearsActive {
+            shown = store.notice
         }
     }
 }

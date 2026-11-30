@@ -32,16 +32,25 @@ struct FinanceApp: App {
                     .keyboardShortcut("r")
                     .disabled(!store.isConnected || store.isSyncing)
             }
+            CommandGroup(replacing: .appSettings) {
+                OpenSettingsButton(title: "Settings…").keyboardShortcut(",")
+            }
         }
         #endif
 
         #if os(macOS)
-        Settings {
+        // A window group, not a Settings or Window scene. Those keep their window after it
+        // closes, and yabai's autoraise can raise that window back onto the screen.
+        // Opening it with the same value each time keeps it to one window.
+        WindowGroup("Settings", id: OpenSettingsButton.windowID, for: String.self) { _ in
             SettingsView()
-                .noticeAlert()
                 .environment(store)
                 .frame(width: 520, height: 640)
         }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .commandsRemoved()
         #endif
     }
 }

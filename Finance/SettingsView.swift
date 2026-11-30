@@ -114,11 +114,32 @@ struct SettingsToolbarItem: ToolbarContent {
         }
         #else
         ToolbarItem(placement: .navigation) {
-            SettingsLink { Label("Settings", systemImage: "gearshape") }
+            OpenSettingsButton(title: "Settings", systemImage: "gearshape")
         }
         #endif
     }
 }
+
+#if os(macOS)
+/// Opens the Settings window. It is a window group, so `SettingsLink` can't open it.
+struct OpenSettingsButton: View {
+    static let windowID = "settings"
+    @Environment(\.openWindow) private var openWindow
+    let title: String
+    var systemImage: String?
+
+    var body: some View {
+        if let systemImage {
+            Button(title, systemImage: systemImage, action: open)
+        } else {
+            Button(title, action: open)
+        }
+    }
+
+    /// The same value each time brings the open window forward instead of making another.
+    private func open() { openWindow(id: Self.windowID, value: Self.windowID) }
+}
+#endif
 
 struct SetupTokenField: View {
     @Environment(Store.self) private var store
