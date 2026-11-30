@@ -45,6 +45,14 @@ public enum CategorySync {
         }
     }
 
+    /// The file a device writes to the shared folder.
+    public static func fileName(_ device: String) -> String { "finance-sync-\(device).json" }
+
+    /// Whether a file in the shared folder is another device's.
+    public static func isSyncFile(_ name: String, otherThan device: String) -> Bool {
+        name.hasPrefix("finance-sync-") && name.hasSuffix(".json") && name != fileName(device)
+    }
+
     /// What a device keeps between syncs.
     public struct State: Codable, Sendable {
         /// The newest known value of every key, from any device.

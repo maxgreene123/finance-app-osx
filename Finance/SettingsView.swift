@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var confirmDisconnect = false
     @State private var confirmErase = false
     @State private var choosingFolder = false
+    @State private var connectingNextcloud = false
 
     var body: some View {
         NavigationStack {
@@ -54,8 +55,14 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    if let folder = store.cloudFolderName {
-                        LabeledContent("Folder", value: folder)
+                    if let place = store.syncPlace {
+                        switch place {
+                        case .folder(let name):
+                            LabeledContent("Folder", value: name)
+                        case .nextcloud(let account):
+                            LabeledContent("Nextcloud", value: "\(account.loginName) on \(account.server.host() ?? "")")
+                            LabeledContent("Folder", value: account.folder)
+                        }
                         if let error = store.cloudError {
                             Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         } else if let last = store.lastCloudSync {
@@ -68,15 +75,18 @@ struct SettingsView: View {
                                   systemImage: "arrow.triangle.2.circlepath.icloud")
                         }
                         .disabled(store.isCloudSyncing)
-                        Button("Change Folder…", systemImage: "folder") { choosingFolder = true }
+                        if case .folder = place {
+                            Button("Change Folder…", systemImage: "folder") { choosingFolder = true }
+                        }
                         Button("Stop Syncing", role: .destructive) { store.stopCloudSync() }
                     } else {
-                        Button("Choose Folder…", systemImage: "folder.badge.plus") { choosingFolder = true }
+                        Button("Choose iCloud Drive Folder…", systemImage: "folder.badge.plus") { choosingFolder = true }
+                        Button("Connect Nextcloud…", systemImage: "cloud") { connectingNextcloud = true }
                     }
                 } header: {
                     Text("Sync Between Devices")
                 } footer: {
-                    Text("Choose the same iCloud Drive folder on your Mac and iPhone. Custom categories, icons, rules, and categories you pick by hand sync between them. Each device still gets bank data from SimpleFIN itself.")
+                    Text("Use the same iCloud Drive folder, or the same Nextcloud folder, on your Mac and iPhone. Custom categories, icons, rules, and categories you pick by hand sync between them. Each device still gets bank data from SimpleFIN itself.")
                 }
 
                 Section("Categories") {
@@ -120,6 +130,7 @@ struct SettingsView: View {
                     store.notice = Store.Notice(title: "Couldn't use that folder", message: error.localizedDescription)
                 }
             }
+            .sheet(isPresented: $connectingNextcloud) { NextcloudSignInView() }
             .confirmationDialog("Disconnect SimpleFIN?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect, Keep Data") { store.disconnect(erase: false) }
                 Button("Disconnect and Erase Data", role: .destructive) { store.disconnect(erase: true) }
@@ -133,6 +144,89 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("Accounts, transactions, and rules are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.")
+            }
+        }
+    }
+}
+
+/// Signs in to Nextcloud in the browser, then syncs through a folder there.
+struct NextcloudSignInView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var server = ""
+    @State private var folder = "Finance"
+    @State private var signIn: Task<Void, Never>?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Server", text: $server, prompt: Text("cloud.example.com"))
+                        .textContentType(.URL)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    TextField("Folder", text: $folder, prompt: Text("Finance"))
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                } footer: {
+                    Text("Finance opens Nextcloud in your browser so you can sign in. Use the same server and folder on your other devices. The folder is created if needed.")
+                }
+                if signIn != nil {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for you to grant access in the browser…")
+                        }
+                    }
+                } else if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Connect Nextcloud")
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sign In", action: start)
+                        .disabled(server.trimmingCharacters(in: .whitespaces).isEmpty || signIn != nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 440)
+        #endif
+        .onDisappear { signIn?.cancel() }
+    }
+
+    private func start() {
+        guard let url = Nextcloud.serverURL(server) else {
+            error = "Enter your Nextcloud server address, such as cloud.example.com."
+            return
+        }
+        error = nil
+        let folder = folder
+        signIn = Task {
+            defer { signIn = nil }
+            do {
+                let flow = try await Nextcloud.startLogin(server: url)
+                openURL(flow.login)
+                let result = try await Nextcloud.finishLogin(flow, folder: folder)
+                await store.setNextcloud(result.account, password: result.password)
+                dismiss()
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }

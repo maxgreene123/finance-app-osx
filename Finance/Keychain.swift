@@ -1,4 +1,5 @@
-// Keychain storage for the SimpleFIN access URL. Same item as the desktop app.
+// Keychain storage for the SimpleFIN access URL, the same item as the desktop app, and the
+// Nextcloud app password.
 
 import Foundation
 import Security
@@ -6,6 +7,7 @@ import Security
 enum Keychain {
     static let service = "finance-app"
     static let accessURLKey = "simplefin_access_url"
+    static let nextcloudKey = "nextcloud_app_password"
 
     struct Failure: Error, LocalizedError {
         let status: OSStatus

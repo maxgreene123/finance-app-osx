@@ -21,7 +21,8 @@ final class Store {
     private(set) var pendingCount = 0
     /// Icons picked for categories, by category name.
     private(set) var categoryIcons: [String: String] = [:]
-    private(set) var cloudFolderName: String?
+    /// Where categories sync. Nil when sync is off.
+    private(set) var syncPlace: SyncPlace?
     private(set) var lastCloudSync: Date?
     private(set) var cloudError: String?
     private(set) var isCloudSyncing = false
@@ -39,6 +40,8 @@ final class Store {
     @ObservationIgnored private var cloud = CloudSyncConfig()
     @ObservationIgnored private var pendingCloudSync: Task<Void, Never>?
     @ObservationIgnored private var cloudSyncAgain = false
+    /// Read from the Keychain once, since macOS may ask before each read.
+    @ObservationIgnored private var nextcloudPassword: String?
     @ObservationIgnored private var categoryByID: [Int64: FinanceCore.Category] = [:]
     @ObservationIgnored private var accountByID: [String: Account] = [:]
     @ObservationIgnored private var names: [String: String] = [:]
@@ -263,15 +266,20 @@ final class Store {
 
     // MARK: Sync between devices
 
-    var isCloudSyncOn: Bool { cloudFolderName != nil }
+    var isCloudSyncOn: Bool { syncPlace != nil }
 
     private func loadCloudConfig() {
         guard let url = cloudConfigURL, let data = try? Data(contentsOf: url),
               let config = try? JSONDecoder().decode(CloudSyncConfig.self, from: data)
         else { return }
         cloud = config
-        cloudFolderName = config.folderName
+        syncPlace = Self.place(config)
         lastCloudSync = config.lastSync
+    }
+
+    private static func place(_ config: CloudSyncConfig) -> SyncPlace? {
+        if let account = config.nextcloud { return .nextcloud(account) }
+        return config.folderName.map { .folder(name: $0) }
     }
 
     private func saveCloudConfig() throws {
@@ -284,8 +292,9 @@ final class Store {
         do {
             cloud.folderBookmark = try CloudFolder.bookmark(url)
             cloud.folderName = url.lastPathComponent
+            leaveNextcloud()
             try saveCloudConfig()
-            cloudFolderName = cloud.folderName
+            syncPlace = Self.place(cloud)
             cloudError = nil
         } catch {
             notice = Notice(title: "Couldn't use that folder", message: error.localizedDescription)
@@ -294,12 +303,43 @@ final class Store {
         await cloudSync()
     }
 
+    /// Starts syncing through a folder on Nextcloud, signed in with an app password for this device.
+    func setNextcloud(_ account: NextcloudAccount, password: String) async {
+        do {
+            try Keychain.set(Keychain.nextcloudKey, password)
+            nextcloudPassword = password
+            cloud.nextcloud = account
+            cloud.folderBookmark = nil
+            cloud.folderName = nil
+            try saveCloudConfig()
+            syncPlace = Self.place(cloud)
+            cloudError = nil
+        } catch {
+            notice = Notice(title: "Couldn't save the Nextcloud sign-in", message: error.localizedDescription)
+            return
+        }
+        await cloudSync()
+    }
+
+    /// Signs this device out of Nextcloud, deleting its app password there and here.
+    private func leaveNextcloud() {
+        guard let account = cloud.nextcloud else { return }
+        if let password = nextcloudPassword ?? (try? Keychain.get(Keychain.nextcloudKey)) {
+            let server = Nextcloud(account: account, password: password)
+            Task { await server.revoke() }
+        }
+        try? Keychain.delete(Keychain.nextcloudKey)
+        nextcloudPassword = nil
+        cloud.nextcloud = nil
+    }
+
     /// Stops syncing. Joining again later starts over, with this device's values as the newest.
     func stopCloudSync() {
         pendingCloudSync?.cancel()
+        leaveNextcloud()
         cloud = CloudSyncConfig(device: cloud.device)
         try? saveCloudConfig()
-        cloudFolderName = nil
+        syncPlace = nil
         lastCloudSync = nil
         cloudError = nil
     }
@@ -316,7 +356,7 @@ final class Store {
 
     /// Shares category edits with the other devices. Quietly does nothing when sync is off.
     func cloudSync() async {
-        guard isCloudSyncOn, !isDemo, let bookmark = cloud.folderBookmark else { return }
+        guard isCloudSyncOn, !isDemo else { return }
         guard !isCloudSyncing else {
             cloudSyncAgain = true
             return
@@ -324,14 +364,12 @@ final class Store {
         isCloudSyncing = true
         defer { isCloudSyncing = false }
         do {
-            guard let resolved = CloudFolder.resolve(bookmark) else { throw CloudFolder.Missing() }
-            let folder = resolved.url
-            if resolved.isStale { cloud.folderBookmark = try? CloudFolder.bookmark(folder) }
+            let target = try syncTarget()
             // No transactions means this database is new or was erased elsewhere, not that
             // every choice was removed by hand.
             if txns.isEmpty { cloud.state.observed = [:] }
             let device = cloud.device
-            let remote = try await CloudFolder.read(folder, except: device)
+            let remote = try await target.read(except: device)
             var state = cloud.state
             let changes = CategorySync.merge(&state, local: try CategorySync.snapshot(db), remote: remote,
                                              device: device)
@@ -341,7 +379,7 @@ final class Store {
             cloud.lastSync = Date()
             try saveCloudConfig()
             if !changes.isEmpty { reload() }
-            try await CloudFolder.write(CategorySync.File(device: device, entries: state.entries), to: folder)
+            try await target.write(CategorySync.File(device: device, entries: state.entries))
             lastCloudSync = cloud.lastSync
             cloudError = nil
         } catch {
@@ -352,5 +390,19 @@ final class Store {
             isCloudSyncing = false
             await cloudSync()
         }
+    }
+
+    /// Where the sync files are. Refreshes a folder bookmark that went stale.
+    private func syncTarget() throws -> SyncTarget {
+        if let account = cloud.nextcloud {
+            if nextcloudPassword == nil { nextcloudPassword = try Keychain.get(Keychain.nextcloudKey) }
+            guard let password = nextcloudPassword else { throw NextcloudError.signedOut }
+            return .nextcloud(Nextcloud(account: account, password: password))
+        }
+        guard let bookmark = cloud.folderBookmark, let resolved = CloudFolder.resolve(bookmark) else {
+            throw CloudFolder.Missing()
+        }
+        if resolved.isStale { cloud.folderBookmark = try? CloudFolder.bookmark(resolved.url) }
+        return .folder(resolved.url)
     }
 }

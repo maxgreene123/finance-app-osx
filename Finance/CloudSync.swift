@@ -1,27 +1,52 @@
-// Category sync through a folder picked on each device, such as one in iCloud Drive.
-// Each device writes finance-sync-<device>.json there and reads the others'.
+// Category sync through a folder picked on each device, such as one in iCloud Drive, or a
+// folder on a Nextcloud server. Each device writes finance-sync-<device>.json there and
+// reads the others'.
 
 import FinanceCore
 import Foundation
 
-/// Sync settings for one database: the folder, this device's id, and the merge state.
+/// Sync settings for one database: where the files are, this device's id, and the merge state.
 struct CloudSyncConfig: Codable {
     var device = UUID().uuidString
     var folderBookmark: Data?
     var folderName: String?
+    /// Set instead of the folder when syncing through Nextcloud. The app password is in the Keychain.
+    var nextcloud: NextcloudAccount?
     var lastSync: Date?
     var state = CategorySync.State()
 }
 
+/// Where sync is set up, as Settings shows it.
+enum SyncPlace: Equatable {
+    case folder(name: String)
+    case nextcloud(NextcloudAccount)
+}
+
+/// Where the sync files are, ready to read and write.
+nonisolated enum SyncTarget: Sendable {
+    case folder(URL)
+    case nextcloud(Nextcloud)
+
+    func read(except device: String) async throws -> [CategorySync.File] {
+        switch self {
+        case .folder(let url): try await CloudFolder.read(url, except: device)
+        case .nextcloud(let server): try await server.read(except: device)
+        }
+    }
+
+    func write(_ file: CategorySync.File) async throws {
+        switch self {
+        case .folder(let url): try await CloudFolder.write(file, to: url)
+        case .nextcloud(let server): try await server.write(file)
+        }
+    }
+}
+
 /// Reads and writes the sync files in the picked folder.
 nonisolated enum CloudFolder {
-    private static let prefix = "finance-sync-"
-
     struct Missing: LocalizedError {
         var errorDescription: String? { "The sync folder can't be found. Choose it again." }
     }
-
-    static func fileName(_ device: String) -> String { "\(prefix)\(device).json" }
 
     /// A bookmark keeps access to the folder across launches. On iPhone it is security-scoped.
     static func bookmark(_ url: URL) throws -> Data {
@@ -38,13 +63,12 @@ nonisolated enum CloudFolder {
     @concurrent
     static func read(_ folder: URL, except device: String) async throws -> [CategorySync.File] {
         try withAccess(folder) {
-            let own = fileName(device)
             var files: [CategorySync.File] = []
             for listed in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
                 // A file iCloud hasn't downloaded yet can be listed as ".<name>.icloud".
                 let name = listed.hasPrefix(".") && listed.hasSuffix(".icloud")
                     ? String(listed.dropFirst().dropLast(".icloud".count)) : listed
-                guard name.hasPrefix(prefix), name.hasSuffix(".json"), name != own else { continue }
+                guard CategorySync.isSyncFile(name, otherThan: device) else { continue }
                 let url = folder.appending(path: name)
                 try? FileManager.default.startDownloadingUbiquitousItem(at: url)
                 // A file that doesn't decode may still be arriving; the next sync reads it.
@@ -60,7 +84,7 @@ nonisolated enum CloudFolder {
     static func write(_ file: CategorySync.File, to folder: URL) async throws {
         let data = try JSONEncoder().encode(file)
         try withAccess(folder) {
-            try coordinatedWrite(data, to: folder.appending(path: fileName(file.device)))
+            try coordinatedWrite(data, to: folder.appending(path: CategorySync.fileName(file.device)))
         }
     }
 
