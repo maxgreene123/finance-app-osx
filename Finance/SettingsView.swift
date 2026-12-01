@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var confirmErase = false
     @State private var choosingFolder = false
     @State private var connectingNextcloud = false
+    @State private var changingNextcloudFolder = false
 
     var body: some View {
         NavigationStack {
@@ -75,8 +76,8 @@ struct SettingsView: View {
                                   systemImage: "arrow.triangle.2.circlepath.icloud")
                         }
                         .disabled(store.isCloudSyncing)
-                        if case .folder = place {
-                            Button("Change Folder…", systemImage: "folder") { choosingFolder = true }
+                        Button("Change Folder…", systemImage: "folder") {
+                            if case .folder = place { choosingFolder = true } else { changingNextcloudFolder = true }
                         }
                         Button("Stop Syncing", role: .destructive) { store.stopCloudSync() }
                     } else {
@@ -131,6 +132,7 @@ struct SettingsView: View {
                 }
             }
             .sheet(isPresented: $connectingNextcloud) { NextcloudSignInView() }
+            .sheet(isPresented: $changingNextcloudFolder) { NextcloudFolderView() }
             .confirmationDialog("Disconnect SimpleFIN?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect, Keep Data") { store.disconnect(erase: false) }
                 Button("Disconnect and Erase Data", role: .destructive) { store.disconnect(erase: true) }
@@ -228,6 +230,62 @@ struct NextcloudSignInView: View {
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
+        }
+    }
+}
+
+/// Moves Nextcloud sync to another folder in the same account, without signing in again.
+struct NextcloudFolderView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var folder = ""
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Folder", text: $folder, prompt: Text("Finance"))
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .onSubmit(save)
+                } footer: {
+                    Text("A path in your Nextcloud files, such as Finance or Apps/Finance. Finance creates it if needed and syncs there right away. Use the same folder on your other devices.")
+                }
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Change Sync Folder")
+            .inlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 440)
+        #endif
+        .onAppear {
+            if case .nextcloud(let account) = store.syncPlace { folder = account.folder }
+        }
+    }
+
+    private func save() {
+        do {
+            try store.setNextcloudFolder(folder)
+            dismiss()
+        } catch {
+            self.error = "Couldn't save the folder: \(error.localizedDescription)"
         }
     }
 }

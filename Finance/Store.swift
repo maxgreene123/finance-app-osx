@@ -321,6 +321,29 @@ final class Store {
         await cloudSync()
     }
 
+    /// Moves Nextcloud sync to another folder in the same account, without signing in again.
+    /// The merge state stays: it holds values with their times, which merge with whatever the
+    /// new folder has the same way they would in the old one.
+    func setNextcloudFolder(_ text: String) throws {
+        guard var account = cloud.nextcloud else { return }
+        let folder = Nextcloud.folderPath(text)
+        guard folder != account.folder else { return }
+        let old = cloud
+        account.folder = folder
+        cloud.nextcloud = account
+        cloud.lastSync = nil
+        do {
+            try saveCloudConfig()
+        } catch {
+            cloud = old
+            throw error
+        }
+        syncPlace = Self.place(cloud)
+        lastCloudSync = nil
+        cloudError = nil
+        Task { await cloudSync() }
+    }
+
     /// Signs this device out of Nextcloud, deleting its app password there and here.
     private func leaveNextcloud() {
         guard let account = cloud.nextcloud else { return }

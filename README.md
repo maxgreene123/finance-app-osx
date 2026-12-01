@@ -20,7 +20,7 @@ The first match wins: your manual choice, your rules, transfers, then the built-
 In Settings, under **Sync Between Devices**, set up the same place on your Mac and iPhone:
 
 - **Choose iCloud Drive Folder…** and pick the same folder on each device.
-- **Connect Nextcloud…**, enter your server and a folder (default `Finance`), and sign in in the browser. Finance gets an app password for that device and keeps it in the Keychain. **Stop Syncing** deletes it on the server. The server must use HTTPS.
+- **Connect Nextcloud…**, enter your server and a folder (default `Finance`), and sign in in the browser. Finance gets an app password for that device and keeps it in the Keychain. **Change Folder…** moves sync to another folder in the same account without signing in again. **Stop Syncing** deletes it on the server. The server must use HTTPS.
 
 Custom categories, icons, rules, and categories you pick by hand sync through it, and the newest change wins. Each device keeps its own SimpleFIN connection for bank data. Each device writes `finance-sync-<device id>.json` to the folder and keeps its sync state in `cloud-sync.json` next to `finance.db`.
 
