@@ -79,9 +79,11 @@ public enum CategorySync {
         for r in try db.rules() {
             if let name = names[r.categoryID], out[ruleKey(r)] == nil { out[ruleKey(r)] = name }
         }
-        for t in try db.allTxns() where t.categorySource == .user {
-            if let id = t.categoryID, let name = names[id] { out["txn:" + t.id] = name }
-        }
+        let choices = try db.query("""
+            SELECT t.id, c.name FROM transactions t JOIN categories c ON c.id = t.category_id
+            WHERE t.category_source = 'user'
+            """) { ($0.text(0), $0.text(1)) }
+        for (id, name) in choices { out["txn:" + id] = name }
         return out
     }
 
@@ -93,7 +95,7 @@ public enum CategorySync {
         for key in Set(local.keys).union(state.observed.keys) where local[key] != state.observed[key] {
             state.entries[key] = Entry(value: local[key], time: time, device: device)
         }
-        for file in remote where file.device != device {
+        for file in remote where file.version == 1 && file.device != device {
             for (key, entry) in file.entries where state.entries[key].map({ entry.isNewer(than: $0) }) ?? true {
                 state.entries[key] = entry
             }
@@ -120,7 +122,12 @@ public enum CategorySync {
             // Categories first, so rules and choices that use them get the right kind.
             for (key, value) in changes {
                 if let name = key.strippingPrefix("category:"), let value = value {
-                    _ = try categoryID(name, kind: .parse(value))
+                    let kind = CategoryKind.parse(value)
+                    if let id = ids[name] {
+                        try db.run("UPDATE categories SET kind = ? WHERE id = ?", kind.rawValue, id)
+                    } else {
+                        _ = try categoryID(name, kind: kind)
+                    }
                 }
             }
             var icons = try db.categoryIcons()
@@ -143,9 +150,35 @@ public enum CategorySync {
                     }
                 }
             }
+            for (key, value) in changes where value == nil {
+                guard let name = key.strippingPrefix("category:"),
+                      !defaultCategories.contains(where: { $0.0 == name }) else { continue }
+                try db.run("""
+                    DELETE FROM categories WHERE name = ?
+                    AND NOT EXISTS (SELECT 1 FROM rules WHERE category_id = categories.id)
+                    AND NOT EXISTS (SELECT 1 FROM transactions
+                                    WHERE category_id = categories.id AND category_source = 'user')
+                    """, name)
+            }
             try db.setCategoryIcons(icons)
         }
-        try Categorizer.applyAll(db)
+        if changes.keys.contains(where: { !$0.hasPrefix("icon:") }) {
+            try Categorizer.applyAll(db)
+        }
+    }
+
+    public static func reconcile(_ db: Database, state: inout State, remote: [File],
+                                 device: String, now: Date = Date()) throws -> Bool {
+        var next = state
+        if try db.query("SELECT EXISTS(SELECT 1 FROM transactions)", map: { $0.bool(0) }).first == false {
+            next.observed = next.observed.filter { !$0.key.hasPrefix("txn:") }
+        }
+        let local = try snapshot(db)
+        let changes = merge(&next, local: local, remote: remote, device: device, now: now)
+        try apply(changes, to: db)
+        next.observed = changes.isEmpty ? local : try snapshot(db)
+        state = next
+        return !changes.isEmpty
     }
 
     /// A rule's identity, without its category. The pattern goes last because it may contain "|".

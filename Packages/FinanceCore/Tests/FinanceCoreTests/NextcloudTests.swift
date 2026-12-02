@@ -40,10 +40,10 @@ private final class FakeNextcloud: Sendable {
 
         switch (method, path) {
         case ("POST", "/index.php/login/v2"):
-            return (200, json(["poll": ["token": "tok", "endpoint": "https://\(host)/login/v2/poll"],
+            return (200, json(["poll": ["token": "tok+en", "endpoint": "https://\(host)/login/v2/poll"],
                                "login": "https://\(host)/login/v2/flow/abc"]))
         case ("POST", "/login/v2/poll"):
-            guard String(decoding: body, as: UTF8.self) == "token=tok" else { return (404, Data()) }
+            guard String(decoding: body, as: UTF8.self) == "token=tok%2Ben" else { return (404, Data()) }
             let polls = state.withLock { $0.polls += 1; return $0.polls }
             guard polls > pollsBeforeApproval else { return (404, Data()) }
             return (200, json(["server": "http://internal-name", "loginName": Self.loginName,
@@ -208,6 +208,9 @@ private final class StubProtocol: URLProtocol {
         #expect(Nextcloud.serverURL("cloud.example.com/")?.absoluteString == "https://cloud.example.com")
         #expect(Nextcloud.serverURL("https://example.com/nextcloud/apps/files/")?.absoluteString
             == "https://example.com/nextcloud")
+        #expect(Nextcloud.serverURL("https://login.example.com/my%20cloud/login?next=/apps/files#main")?.absoluteString
+            == "https://login.example.com/my%20cloud")
+        #expect(Nextcloud.serverURL("http://cloud.example.com") == nil)
         #expect(Nextcloud.serverURL("") == nil)
         #expect(Nextcloud.serverURL("ftp://example.com") == nil)
         #expect(Nextcloud.folderPath("") == "Finance")

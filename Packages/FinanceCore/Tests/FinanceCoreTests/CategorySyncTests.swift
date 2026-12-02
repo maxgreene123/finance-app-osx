@@ -29,10 +29,8 @@ private final class Device {
     /// Reads the other devices' files, merges, applies, and returns the file this device writes.
     @discardableResult
     func sync(_ others: [CategorySync.File], at time: Double) throws -> CategorySync.File {
-        let changes = CategorySync.merge(&state, local: try CategorySync.snapshot(db), remote: others,
-                                         device: id, now: Date(timeIntervalSince1970: time))
-        try CategorySync.apply(changes, to: db)
-        state.observed = try CategorySync.snapshot(db)
+        _ = try CategorySync.reconcile(db, state: &state, remote: others, device: id,
+                                       now: Date(timeIntervalSince1970: time))
         return CategorySync.File(device: id, entries: state.entries)
     }
 }
@@ -106,6 +104,38 @@ private final class Device {
 
         #expect(try phone.txnCategory("t1") == "Dining")
         #expect(phoneFile.entries["txn:t1"]?.value == "Dining")
+    }
+
+    @Test func iconRemovalSyncsBeforeBankSetup() throws {
+        let mac = try Device("mac")
+        try mac.db.setCategoryIcons(["Dining": "fork.knife"])
+        try mac.sync([], at: 100)
+        try mac.db.setCategoryIcons([:])
+        let file = try mac.sync([], at: 200)
+        #expect(file.entries["icon:Dining"]?.time == 200)
+        #expect(file.entries["icon:Dining"]?.value == nil)
+        #expect(try mac.db.categoryIcons().isEmpty)
+    }
+
+    @Test func newerCategoryKindPreservesLocalID() throws {
+        let mac = try Device("mac"), phone = try Device("phone")
+        let id = try mac.db.addCategory("Shared", kind: .expense)
+        try phone.db.addCategory("Shared", kind: .income)
+        try mac.sync([], at: 100)
+        try mac.sync([try phone.sync([], at: 200)], at: 300)
+        #expect(try mac.db.categories().first { $0.id == id }?.kind == .income)
+    }
+
+    @Test func removedCategoryKeepsLocalReferences() throws {
+        let mac = try Device("mac")
+        let cafe = try mac.db.addCategory("Cafe", kind: .expense)
+        let old = try mac.db.addCategory("Coffee", kind: .expense)
+        try mac.db.addRule(Rule(pattern: "LATTE", categoryID: cafe))
+        try CategorySync.apply(["category:Cafe": nil, "category:Coffee": nil], to: mac.db)
+        let categories = try mac.db.categories()
+        #expect(categories.contains { $0.id == cafe })
+        #expect(!categories.contains { $0.id == old })
+        #expect(try mac.db.rules().count == 1)
     }
 
     @Test func ruleKeyKeepsPipesInPatterns() {

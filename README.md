@@ -2,7 +2,7 @@
 
 Personal finance app in Swift for iOS 26 and macOS 26. It shows balances and spending and categorizes transactions automatically.
 
-Also available for [Linux](https://github.com/maxgreene123/finance-app) and [Windows](https://github.com/maxgreene123/finance-app-windows). All versions use the same data.
+Also available for [Linux](https://github.com/maxgreene123/finance-app-linux) and [Windows](https://github.com/maxgreene123/finance-app-windows). All versions use the same data.
 
 ## Setup
 

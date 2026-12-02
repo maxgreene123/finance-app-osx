@@ -39,6 +39,7 @@ final class Store {
     @ObservationIgnored private let cloudConfigURL: URL?
     @ObservationIgnored private var cloud = CloudSyncConfig()
     @ObservationIgnored private var pendingCloudSync: Task<Void, Never>?
+    @ObservationIgnored private var cloudRevision = UUID()
     @ObservationIgnored private var cloudSyncAgain = false
     /// Read from the Keychain once, since macOS may ask before each read.
     @ObservationIgnored private var nextcloudPassword: String?
@@ -294,6 +295,7 @@ final class Store {
             cloud.folderName = url.lastPathComponent
             leaveNextcloud()
             try saveCloudConfig()
+            cloudRevision = UUID()
             syncPlace = Self.place(cloud)
             cloudError = nil
         } catch {
@@ -312,6 +314,7 @@ final class Store {
             cloud.folderBookmark = nil
             cloud.folderName = nil
             try saveCloudConfig()
+            cloudRevision = UUID()
             syncPlace = Self.place(cloud)
             cloudError = nil
         } catch {
@@ -338,6 +341,7 @@ final class Store {
             cloud = old
             throw error
         }
+        cloudRevision = UUID()
         syncPlace = Self.place(cloud)
         lastCloudSync = nil
         cloudError = nil
@@ -362,6 +366,8 @@ final class Store {
         leaveNextcloud()
         cloud = CloudSyncConfig(device: cloud.device)
         try? saveCloudConfig()
+        cloudRevision = UUID()
+        cloudSyncAgain = false
         syncPlace = nil
         lastCloudSync = nil
         cloudError = nil
@@ -386,33 +392,27 @@ final class Store {
         }
         isCloudSyncing = true
         defer { isCloudSyncing = false }
-        do {
-            let target = try syncTarget()
-            // No transactions means this database is new or was erased elsewhere, not that
-            // every choice was removed by hand.
-            if txns.isEmpty { cloud.state.observed = [:] }
-            let device = cloud.device
-            let remote = try await target.read(except: device)
-            var state = cloud.state
-            let changes = CategorySync.merge(&state, local: try CategorySync.snapshot(db), remote: remote,
-                                             device: device)
-            try CategorySync.apply(changes, to: db)
-            state.observed = try CategorySync.snapshot(db)
-            cloud.state = state
-            cloud.lastSync = Date()
-            try saveCloudConfig()
-            if !changes.isEmpty { reload() }
-            try await target.write(CategorySync.File(device: device, entries: state.entries))
-            lastCloudSync = cloud.lastSync
-            cloudError = nil
-        } catch {
-            cloudError = error.localizedDescription
-        }
-        if cloudSyncAgain {
+        repeat {
             cloudSyncAgain = false
-            isCloudSyncing = false
-            await cloudSync()
-        }
+            let revision = cloudRevision
+            do {
+                let target = try syncTarget()
+                let device = cloud.device
+                let remote = try await target.read(except: device)
+                guard revision == cloudRevision else { continue }
+                let changed = try CategorySync.reconcile(db, state: &cloud.state, remote: remote, device: device)
+                try saveCloudConfig()
+                if changed { reload() }
+                try await target.write(CategorySync.File(device: device, entries: cloud.state.entries))
+                guard revision == cloudRevision else { continue }
+                cloud.lastSync = Date()
+                try saveCloudConfig()
+                lastCloudSync = cloud.lastSync
+                cloudError = nil
+            } catch {
+                if revision == cloudRevision { cloudError = error.localizedDescription }
+            }
+        } while cloudSyncAgain && isCloudSyncOn && !isDemo
     }
 
     /// Where the sync files are. Refreshes a folder bookmark that went stale.

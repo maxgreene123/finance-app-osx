@@ -216,9 +216,9 @@ public struct Nextcloud: Sendable {
             let poll: Poll
             let login: URL
         }
-        guard status == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
-            throw NextcloudError.notNextcloud
-        }
+        guard status == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              [reply.login, reply.poll.endpoint].allSatisfy({ $0.scheme?.lowercased() == "https" && $0.host() != nil })
+        else { throw NextcloudError.notNextcloud }
         return LoginFlow(login: reply.login, server: server, endpoint: reply.poll.endpoint, token: reply.poll.token)
     }
 
@@ -232,7 +232,7 @@ public struct Nextcloud: Sendable {
         var req = URLRequest(url: flow.endpoint)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
+        req.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         struct Reply: Decodable {
             let loginName: String
             let appPassword: String
@@ -263,15 +263,14 @@ public struct Nextcloud: Sendable {
     public static func serverURL(_ text: String) -> URL? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://") { text = "https://" + text }
-        // Keep only the server part of a pasted page address.
-        for page in ["/index.php", "/apps/", "/login"] {
-            if let range = text.range(of: page) { text = String(text[..<range.lowerBound]) }
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", url.host() != nil
+        guard var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil
         else { return nil }
-        return url
+        let path = parts.percentEncodedPath.split(separator: "/").prefix { !["index.php", "apps", "login"].contains($0) }
+        parts.percentEncodedPath = path.isEmpty ? "" : "/" + path.joined(separator: "/")
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
     }
 
     /// A folder path as typed, without empty parts or outer slashes. Empty means "Finance".
