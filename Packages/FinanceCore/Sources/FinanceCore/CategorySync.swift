@@ -33,13 +33,27 @@ public enum CategorySync {
         }
     }
 
+    public enum Mode: Hashable, Codable, Sendable {
+        case twoWay, chooseSource, downloadAll, downloadFrom(String)
+    }
+
+    public static var platformName: String {
+        #if os(iOS)
+        return "iOS"
+        #else
+        return "Mac"
+        #endif
+    }
+
     /// What a device writes to the shared folder.
     public struct File: Codable, Sendable {
+        public var platform: String?
         public var version = 1
         public var device: String
         public var entries: [String: Entry]
 
         public init(device: String, entries: [String: Entry]) {
+            self.platform = CategorySync.platformName
             self.device = device
             self.entries = entries
         }
@@ -96,12 +110,20 @@ public enum CategorySync {
             state.entries[key] = Entry(value: local[key], time: time, device: device)
         }
         for file in remote where file.version == 1 && file.device != device {
-            for (key, entry) in file.entries where state.entries[key].map({ entry.isNewer(than: $0) }) ?? true {
-                state.entries[key] = entry
-            }
+            mergeEntries(file.entries, into: &state.entries)
         }
+        return differences(state.entries, local: local)
+    }
+
+    private static func mergeEntries(_ incoming: [String: Entry], into entries: inout [String: Entry]) {
+        for (key, entry) in incoming where entries[key].map({ entry.isNewer(than: $0) }) ?? true {
+            entries[key] = entry
+        }
+    }
+
+    private static func differences(_ entries: [String: Entry], local: [String: String]) -> [String: String?] {
         var changes: [String: String?] = [:]
-        for (key, entry) in state.entries where entry.value != local[key] {
+        for (key, entry) in entries where entry.value != local[key] {
             changes[key] = .some(entry.value)
         }
         return changes
@@ -168,7 +190,21 @@ public enum CategorySync {
     }
 
     public static func reconcile(_ db: Database, state: inout State, remote: [File],
-                                 device: String, now: Date = Date()) throws -> Bool {
+                                 device: String, mode: Mode = .twoWay, now: Date = Date()) throws -> Bool {
+        switch mode {
+        case .chooseSource: return false
+        case .downloadFrom(let id):
+            guard let file = remote.first(where: { $0.version == 1 && $0.device == id && id != device })
+            else { throw MissingSource() }
+            return try download(file.entries, into: db, state: &state)
+        case .downloadAll:
+            var entries: [String: Entry] = [:]
+            for file in remote where file.version == 1 && file.device != device {
+                mergeEntries(file.entries, into: &entries)
+            }
+            return try download(entries, into: db, state: &state)
+        case .twoWay: break
+        }
         var next = state
         if try db.query("SELECT EXISTS(SELECT 1 FROM transactions)", map: { $0.bool(0) }).first == false {
             next.observed = next.observed.filter { !$0.key.hasPrefix("txn:") }
@@ -178,6 +214,20 @@ public enum CategorySync {
         try apply(changes, to: db)
         next.observed = changes.isEmpty ? local : try snapshot(db)
         state = next
+        return !changes.isEmpty
+    }
+
+    private struct MissingSource: LocalizedError {
+        var errorDescription: String? { "Selected device has no sync file in this folder." }
+    }
+
+    private static func download(_ entries: [String: Entry], into db: Database, state: inout State) throws -> Bool {
+        let local = try snapshot(db)
+        let changes = differences(entries, local: local)
+        try apply(changes, to: db)
+        let observed = changes.isEmpty ? local : try snapshot(db)
+        for key in entries.keys { state.observed[key] = observed[key] }
+        mergeEntries(entries, into: &state.entries)
         return !changes.isEmpty
     }
 

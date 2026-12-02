@@ -117,6 +117,29 @@ private final class Device {
         #expect(try mac.db.categoryIcons().isEmpty)
     }
 
+    @Test func downloadFollowsSelectedDeviceWithoutPublishingLocalEdits() throws {
+        let mac = try Device("MAC")
+        try mac.db.addCategory("Private", kind: .expense)
+        func file(_ id: String, _ icon: String, _ time: Double) -> CategorySync.File {
+            CategorySync.File(device: id, entries: ["icon:Dining": .init(value: icon, time: time, device: id)])
+        }
+        let files = [file("LINUX", "fork.knife", 1), file("WIN", "mug.fill", 2)]
+        func receive(_ mode: CategorySync.Mode, _ sources: [CategorySync.File]) throws {
+            _ = try CategorySync.reconcile(mac.db, state: &mac.state, remote: sources, device: mac.id, mode: mode)
+        }
+        try receive(.chooseSource, files)
+        #expect(try mac.db.categoryIcons().isEmpty)
+        try receive(.downloadFrom("LINUX"), files)
+        #expect(try mac.db.categoryIcons()["Dining"] == "fork.knife")
+        #expect(throws: (any Error).self) { try receive(.downloadFrom("LINUX"), [files[1]]) }
+        try receive(.downloadAll, files)
+        #expect(try mac.db.categoryIcons()["Dining"] == "mug.fill")
+        #expect(mac.state.entries["category:Private"] == nil)
+        let upload = try mac.sync(files, at: 100)
+        #expect(upload.entries["icon:Dining"]?.time == 2)
+        #expect(upload.entries["category:Private"]?.device == "MAC")
+    }
+
     @Test func newerCategoryKindPreservesLocalID() throws {
         let mac = try Device("mac"), phone = try Device("phone")
         let id = try mac.db.addCategory("Shared", kind: .expense)

@@ -7,6 +7,7 @@ import Foundation
 
 /// Sync settings for one database: where the files are, this device's id, and the merge state.
 struct CloudSyncConfig: Codable {
+    var mode: CategorySync.Mode?
     var device = UUID().uuidString
     var folderBookmark: Data?
     var folderName: String?
@@ -27,10 +28,10 @@ nonisolated enum SyncTarget: Sendable {
     case folder(URL)
     case nextcloud(Nextcloud)
 
-    func read(except device: String) async throws -> [CategorySync.File] {
+    func read(except device: String, createMissing: Bool) async throws -> [CategorySync.File] {
         switch self {
         case .folder(let url): try await CloudFolder.read(url, except: device)
-        case .nextcloud(let server): try await server.read(except: device)
+        case .nextcloud(let server): try await server.read(except: device, createMissing: createMissing)
         }
     }
 
@@ -72,7 +73,8 @@ nonisolated enum CloudFolder {
                 let url = folder.appending(path: name)
                 try? FileManager.default.startDownloadingUbiquitousItem(at: url)
                 // A file that doesn't decode may still be arriving; the next sync reads it.
-                if let file = try? JSONDecoder().decode(CategorySync.File.self, from: coordinatedRead(url)) {
+                if let file = try? JSONDecoder().decode(CategorySync.File.self, from: coordinatedRead(url)),
+                   file.version == 1, CategorySync.fileName(file.device) == name {
                     files.append(file)
                 }
             }

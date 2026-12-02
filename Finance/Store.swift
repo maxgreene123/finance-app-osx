@@ -37,7 +37,8 @@ final class Store {
     @ObservationIgnored private let db: Database
     /// Sync settings live next to finance.db, since the merge state describes that database.
     @ObservationIgnored private let cloudConfigURL: URL?
-    @ObservationIgnored private var cloud = CloudSyncConfig()
+    private var cloud = CloudSyncConfig()
+    private var peers: [String: String] = [:]
     @ObservationIgnored private var pendingCloudSync: Task<Void, Never>?
     @ObservationIgnored private var cloudRevision = UUID()
     @ObservationIgnored private var cloudSyncAgain = false
@@ -269,6 +270,31 @@ final class Store {
 
     var isCloudSyncOn: Bool { syncPlace != nil }
 
+    var syncMode: CategorySync.Mode { cloud.mode ?? .twoWay }
+    var deviceLabel: String { "\(CategorySync.platformName) · \(cloud.device.prefix(8))" }
+    var sourceIDs: [String] {
+        var ids = Set(peers.keys)
+        if case .downloadFrom(let id) = syncMode { ids.insert(id) }
+        return ids.sorted()
+    }
+
+    func sourceLabel(_ id: String) -> String { "\(peers[id] ?? "Device") · \(id.prefix(8))" }
+
+    func setSyncMode(_ mode: CategorySync.Mode) {
+        guard !isCloudSyncing, mode != syncMode else { return }
+        let previous = cloud
+        cloud.mode = mode
+        cloud.lastSync = nil
+        do { try saveCloudConfig() } catch {
+            cloud = previous
+            notice = Notice(title: "Couldn't save sync mode", message: error.localizedDescription)
+            return
+        }
+        lastCloudSync = nil
+        cloudError = nil
+        Task { await cloudSync() }
+    }
+
     private func loadCloudConfig() {
         guard let url = cloudConfigURL, let data = try? Data(contentsOf: url),
               let config = try? JSONDecoder().decode(CloudSyncConfig.self, from: data)
@@ -296,6 +322,7 @@ final class Store {
             leaveNextcloud()
             try saveCloudConfig()
             cloudRevision = UUID()
+            peers = [:]
             syncPlace = Self.place(cloud)
             cloudError = nil
         } catch {
@@ -315,6 +342,7 @@ final class Store {
             cloud.folderName = nil
             try saveCloudConfig()
             cloudRevision = UUID()
+            peers = [:]
             syncPlace = Self.place(cloud)
             cloudError = nil
         } catch {
@@ -342,6 +370,7 @@ final class Store {
             throw error
         }
         cloudRevision = UUID()
+        peers = [:]
         syncPlace = Self.place(cloud)
         lastCloudSync = nil
         cloudError = nil
@@ -368,6 +397,7 @@ final class Store {
         try? saveCloudConfig()
         cloudRevision = UUID()
         cloudSyncAgain = false
+        peers = [:]
         syncPlace = nil
         lastCloudSync = nil
         cloudError = nil
@@ -398,12 +428,20 @@ final class Store {
             do {
                 let target = try syncTarget()
                 let device = cloud.device
-                let remote = try await target.read(except: device)
+                let mode = syncMode
+                let remote = try await target.read(except: device, createMissing: mode == .twoWay)
                 guard revision == cloudRevision else { continue }
-                let changed = try CategorySync.reconcile(db, state: &cloud.state, remote: remote, device: device)
+                peers = Dictionary(remote.map { ($0.device, $0.platform ?? "Device") }, uniquingKeysWith: { a, _ in a })
+                guard mode != .chooseSource else {
+                    cloudError = nil
+                    continue
+                }
+                let changed = try CategorySync.reconcile(db, state: &cloud.state, remote: remote, device: device, mode: mode)
                 try saveCloudConfig()
                 if changed { reload() }
-                try await target.write(CategorySync.File(device: device, entries: cloud.state.entries))
+                if mode == .twoWay {
+                    try await target.write(CategorySync.File(device: device, entries: cloud.state.entries))
+                }
                 guard revision == cloudRevision else { continue }
                 cloud.lastSync = Date()
                 try saveCloudConfig()

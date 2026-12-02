@@ -71,14 +71,15 @@ public struct Nextcloud: Sendable {
     // MARK: Sync files
 
     /// The other devices' sync files. A missing folder is created and read as empty.
-    public func read(except device: String) async throws -> [CategorySync.File] {
+    public func read(except device: String, createMissing: Bool = true) async throws -> [CategorySync.File] {
         var files: [CategorySync.File] = []
-        for name in try await list() where CategorySync.isSyncFile(name, otherThan: device) {
+        for name in try await list(createMissing: createMissing) where CategorySync.isSyncFile(name, otherThan: device) {
             let (data, status) = try await send("GET", folderURL.appending(path: name))
             if status == 404 { continue }  // Deleted since the listing.
             guard (200..<300).contains(status) else { throw NextcloudError.http(status) }
             // A file that doesn't decode may still be uploading; the next sync reads it.
-            if let file = try? JSONDecoder().decode(CategorySync.File.self, from: data) {
+            if let file = try? JSONDecoder().decode(CategorySync.File.self, from: data),
+               file.version == 1, CategorySync.fileName(file.device) == name {
                 files.append(file)
             }
         }
@@ -116,14 +117,14 @@ public struct Nextcloud: Sendable {
     }
 
     /// Names in the folder.
-    private func list() async throws -> [String] {
+    private func list(createMissing: Bool) async throws -> [String] {
         let body = Data(#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#.utf8)
         let (data, status) = try await send("PROPFIND", folderURL, body: body,
                                             headers: ["Depth": "1", "Content-Type": "application/xml; charset=utf-8"])
         switch status {
         case 207:
             return Self.hrefNames(data)
-        case 404:
+        case 404 where createMissing:
             try await makeFolder()
             return []
         default:

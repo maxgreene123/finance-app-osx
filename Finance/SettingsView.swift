@@ -56,6 +56,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    LabeledContent("This device", value: store.deviceLabel)
+                    Picker("Sync mode", selection: Binding(get: { store.syncMode }, set: { store.setSyncMode($0) })) {
+                        Text("Two-way · all devices").tag(CategorySync.Mode.twoWay)
+                        Text("Download only · all devices").tag(CategorySync.Mode.downloadAll)
+                        Text("Download only · choose a device…").tag(CategorySync.Mode.chooseSource)
+                        ForEach(store.sourceIDs, id: \.self) { id in
+                            Text("Download from \(store.sourceLabel(id))").tag(CategorySync.Mode.downloadFrom(id))
+                        }
+                    }
+                    .disabled(store.isCloudSyncing)
                     if let place = store.syncPlace {
                         switch place {
                         case .folder(let name):
@@ -66,6 +76,8 @@ struct SettingsView: View {
                         }
                         if let error = store.cloudError {
                             Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        } else if store.syncMode == .chooseSource {
+                            Text(store.sourceIDs.isEmpty ? "No other devices found." : "Choose a device in Sync mode.")
                         } else if let last = store.lastCloudSync {
                             LabeledContent("Last sync") { Text(last, format: .relative(presentation: .named)) }
                         }
