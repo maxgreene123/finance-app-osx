@@ -196,7 +196,7 @@ private func fixture(_ name: String) throws -> AccountSet {
 
     @Test func windowIsCapped() throws {
         let db = try Database.inMemory()
-        #expect(try Sync.windowStart(db, today: day("2026-11-17")) == day("2026-11-17") - 45)
+        #expect(try Sync.windowStart(db, today: day("2026-11-17")) == day("2026-11-17") - SimpleFIN.maxWindowDays)
         try db.setMeta("last_sync", "2026-11-10T12:00:00Z")
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
@@ -419,6 +419,16 @@ private func noon(_ s: String) -> Int64 { Int64(day(s).ordinal) * 86400 + 43200 
         #expect(try Sync.windowStart(db, today: today, calendar: utc) == day("2026-11-24"))
         try db.run("UPDATE items SET status = 'error' WHERE item_id = 'b'")
         #expect(try Sync.windowStart(db, today: today, calendar: utc) == day("2026-10-25"))
+    }
+
+    /// The Bridge warns when a request covers more than 45 days, counted to the moment it
+    /// arrives, which can be any time on `today`.
+    @Test func firstRequestStaysInsideFortyFiveDays() throws {
+        let db = try Database.inMemory()
+        let today = day("2026-12-22")
+        let start = try Sync.windowStart(db, today: today, calendar: utc)
+        let endOfToday = (today + 1).date(calendar: utc)
+        #expect(endOfToday.timeIntervalSince(start.date(calendar: utc)) <= 45 * 86400)
     }
 
     @Test func firstSyncRemovesFileCopiesOfSyncedRows() throws {

@@ -5,8 +5,9 @@
 import Foundation
 
 public enum SimpleFIN {
-    /// The Bridge hard-caps requests at 90 days and recommends 45 or fewer.
-    public static let maxWindowDays = 45
+    /// The Bridge hard-caps requests at 90 days and warns above 45. A request starts at
+    /// midnight, so 45 whole days back would be over by the time of day.
+    public static let maxWindowDays = 44
     public static let bridgeURL = URL(string: "https://bridge.simplefin.org/")!
 }
 
