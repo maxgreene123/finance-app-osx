@@ -15,8 +15,8 @@ struct ActivityView: View {
     var body: some View {
         let rows: [Txn] = switch filter {
         case .all: store.txns
-        case .spending: store.txns.filter { $0.amountCents < 0 && !$0.isTransfer }
-        case .income: store.txns.filter { $0.amountCents > 0 && !$0.isTransfer }
+        case .spending: store.txns.filter { $0.amountCents < 0 && !$0.isUncountedTransfer }
+        case .income: store.txns.filter { $0.amountCents > 0 && !$0.isUncountedTransfer }
         case .uncategorized: store.txns.filter { $0.categoryID == nil }
         }
         NavigationStack {

@@ -42,9 +42,11 @@ public struct Ledger: Sendable {
         netWorth = accounts.lazy.filter { !$0.hidden }.reduce(0) { $0 + $1.balanceCents }
     }
 
-    /// Visible accounts, no transfers, dated in [from, to].
+    /// Visible accounts, dated in [from, to]. A transfer counts only when it was
+    /// put in a category by hand or by rule.
     private func forEachCounted(from: Day, to: Day, _ body: (Txn) -> Void) {
-        for t in txns where !t.isTransfer && t.date >= from && t.date <= to && visible.contains(t.accountID) {
+        for t in txns
+        where !t.isUncountedTransfer && t.date >= from && t.date <= to && visible.contains(t.accountID) {
             body(t)
         }
     }
@@ -79,9 +81,17 @@ public struct Ledger: Sendable {
         return sum
     }
 
+    /// A category with more refunds than purchases lowers spending.
     public func cashflow(from: Day, to: Day) -> Cashflow {
-        Cashflow(income: income(from: from, to: to),
-                 spending: spendingByCategory(from: from, to: to).reduce(0) { $0 + $1.spentCents })
+        var spending: Cents = 0
+        forEachCounted(from: from, to: to) { t in
+            if let id = t.categoryID, let c = categoryByID[id] {
+                if c.kind == .expense { spending -= t.amountCents }
+            } else if t.amountCents < 0 {
+                spending -= t.amountCents
+            }
+        }
+        return Cashflow(income: income(from: from, to: to), spending: spending)
     }
 
     /// Sum of visible balances.

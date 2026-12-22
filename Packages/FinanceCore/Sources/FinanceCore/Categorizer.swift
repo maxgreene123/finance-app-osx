@@ -25,7 +25,9 @@ private enum Patterns {
     static let cardSuffix = regex(#"(?: [SP]\d{6,})?(?: CARD \d{4})$"#)
     static let processor = regex(
         #"^(?:SQ ?\*|TST ?\*|PAYPAL ?\*|PP ?\*|SP ?\*|DD ?\*|CKE ?\*|POS |DEBIT CARD PURCHASE )"#)
-    static let starRef = regex(#"\*[A-Z0-9]+"#)
+    static let starAny = regex(#"\*[A-Z0-9]+"#)
+    // A reference such as "*2K4L71234", not a word such as "*EATS".
+    static let starRef = regex(#"\*[A-Z0-9]*\d[A-Z0-9]*"#)
     // "TRADER JOE S" (apostrophe stripped by the bank) → "TRADER JOES".
     static let possessive = regex(#"([A-Z]) S\b"#)
     static let state = regex(
@@ -35,18 +37,47 @@ private enum Patterns {
 /// Uppercases and strips bank noise: processor prefixes, store numbers,
 /// card suffixes, state codes.
 public func normalizeMerchant(_ raw: String) -> String {
+    normalize(raw, starredWords: false)
+}
+
+/// `normalizeMerchant`, but a starred word such as "*EATS" stays. Only for the
+/// built-in rules: saved rules, on every device, hold patterns made without it.
+func normalizeWithStarredWords(_ raw: String) -> String {
+    normalize(raw, starredWords: true)
+}
+
+/// True if the cleaned names have a word of four or more letters in common, as
+/// "CHECKCARD 1115 TRADER JOES" and "TRADER JOE S #552" do.
+func sharesWord(_ a: String, _ b: String) -> Bool {
+    func words(_ s: String) -> Set<Substring> {
+        Set(normalizeMerchant(s).split(whereSeparator: { $0.isWhitespace }).filter { $0.count >= 4 })
+    }
+    return !words(a).isDisjoint(with: words(b))
+}
+
+/// True for a token with three or more digits, which `normalizeMerchant` drops.
+private func isReference(_ token: some StringProtocol) -> Bool {
+    token.filter { $0.isASCII && $0.isNumber }.count >= 3
+}
+
+/// Uppercased with single spaces, digits and punctuation kept.
+private func uppercaseRaw(_ s: String) -> String {
+    s.uppercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+private func normalize(_ raw: String, starredWords: Bool) -> String {
     var s = raw.uppercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
     s = replaceFirst(Patterns.authPrefix, in: s, with: "")
     s = replaceFirst(Patterns.cardSuffix, in: s, with: "")
     s = replaceFirst(Patterns.processor, in: s, with: "")
-    s = replaceAll(Patterns.starRef, in: s, with: " ")
+    s = replaceAll(starredWords ? Patterns.starRef : Patterns.starAny, in: s, with: " ")
     // Keep letters, digits, and a few joiners; everything else is a separator.
     s = String(s.map { c in
         (c.isASCII && (c.isLetter || c.isNumber)) || "&.+/-".contains(c) ? c : " "
     })
     // Drop tokens that are mostly digits (store numbers, reference ids, phone numbers).
     s = s.split(whereSeparator: { $0.isWhitespace })
-        .filter { tok in tok.filter { $0.isASCII && $0.isNumber }.count < 3 }
+        .filter { !isReference($0) }
         .joined(separator: " ")
     s = replaceAll(Patterns.possessive, in: s, with: "$1S")
     s = replaceFirst(Patterns.state, in: s, with: "")
@@ -96,7 +127,20 @@ public enum Sign: Sendable {
 private struct CompiledRule {
     let rule: Rule
     let pattern: String
+    /// `pattern` is matched against the raw description, because normalizing
+    /// would drop its numbers or leave nothing.
+    let raw: Bool
     let regex: NSRegularExpression?
+
+    init(_ rule: Rule) {
+        self.rule = rule
+        let normalized = normalizeMerchant(rule.pattern)
+        raw = rule.matchType != .regex
+            && (normalized.isEmpty || rule.pattern.split(whereSeparator: { $0.isWhitespace }).contains(where: isReference))
+        pattern = raw ? uppercaseRaw(rule.pattern) : normalized
+        regex = rule.matchType == .regex
+            ? try? NSRegularExpression(pattern: rule.pattern, options: .caseInsensitive) : nil
+    }
 
     func matches(_ t: Txn, merchant: String, name: String) -> Bool {
         if let acc = rule.accountID, acc != t.accountID { return false }
@@ -113,6 +157,15 @@ private struct CompiledRule {
                 return regex.firstMatch(in: hay, range: NSRange(location: 0, length: (hay as NSString).length)) != nil
             }
         }
+        if raw {
+            let rawName = uppercaseRaw(t.name)
+            let rawMerchant = t.merchantName.map(uppercaseRaw) ?? ""
+            switch rule.field {
+            case .merchant: return test(rawMerchant)
+            case .name: return test(rawName)
+            case .any: return test(rawMerchant) || test(rawName)
+            }
+        }
         switch rule.field {
         case .merchant: return test(merchant)
         case .name: return test(name)
@@ -123,24 +176,21 @@ private struct CompiledRule {
 
 public struct Categorizer {
     private let rules: [CompiledRule]
-    /// (normalized pattern, sign, category id), longest pattern first.
+    /// (normalized pattern, sign, category id), trades, then longest pattern first.
     private let defaults: [(String, Sign, Int64)]
     private let transfers: Int64?
 
     public init(rules: [Rule], categories: [Category]) {
         let byName = Dictionary(categories.map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
-        self.rules = rules.map { rule in
-            CompiledRule(
-                rule: rule,
-                pattern: normalizeMerchant(rule.pattern),
-                regex: rule.matchType == .regex
-                    ? try? NSRegularExpression(pattern: rule.pattern, options: .caseInsensitive) : nil)
-        }
+        self.rules = rules.map(CompiledRule.init)
         defaults = defaultRules
             .compactMap { pat, sign, cat in byName[cat].map { (normalizeMerchant(pat), sign, $0) } }
             .enumerated()
             .sorted { a, b in
-                a.element.0.count != b.element.0.count ? a.element.0.count > b.element.0.count : a.offset < b.offset
+                let (tradeA, tradeB) = (tradeRules.contains(a.element.0), tradeRules.contains(b.element.0))
+                if tradeA != tradeB { return tradeA }
+                return a.element.0.count != b.element.0.count
+                    ? a.element.0.count > b.element.0.count : a.offset < b.offset
             }
             .map(\.element)
         transfers = byName["Transfers"]
@@ -158,8 +208,10 @@ public struct Categorizer {
             return (r.rule.categoryID, .rule)
         }
         if t.isTransfer, let transfers { return (transfers, .default) }
+        let starred = normalizeWithStarredWords(t.name)
         for (pat, sign, cat) in defaults
-        where sign.allows(t.amountCents) && (containsWord(merchant, pat) || containsWord(name, pat)) {
+        where sign.allows(t.amountCents)
+            && (containsWord(merchant, pat) || containsWord(name, pat) || containsWord(starred, pat)) {
             return (cat, .default)
         }
         return (nil, .none)
@@ -168,8 +220,8 @@ public struct Categorizer {
     /// Re-categorizes everything not set by hand. Returns how many changed.
     @discardableResult
     public static func applyAll(_ db: Database) throws -> Int {
-        let cat = try Categorizer(db: db)
         return try db.transaction {
+            let cat = try Categorizer(db: db)
             var changed = 0
             for t in try db.allTxns() where t.categorySource != .user {
                 let (id, source) = cat.categorize(t)

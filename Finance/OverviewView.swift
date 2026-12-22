@@ -234,7 +234,7 @@ struct CategoryActivityView: View {
 
     var body: some View {
         let rows = store.txns.filter { t in
-            t.date >= month && t.date <= month.lastOfMonth && !t.isTransfer
+            t.date >= month && t.date <= month.lastOfMonth && !t.isUncountedTransfer
                 && store.account(t.accountID)?.hidden != true
                 && (categoryID == nil ? t.categoryID == nil && t.amountCents < 0 : t.categoryID == categoryID)
         }

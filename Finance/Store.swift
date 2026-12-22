@@ -169,10 +169,15 @@ final class Store {
 
     private func runSync(_ bridge: Bridge) async throws {
         let today = Day.today()
-        let start = try Sync.windowStart(db, today: today)
-        let set: AccountSet
+        var start = try Sync.windowStart(db, today: today)
+        var set: AccountSet
         do {
             set = try await bridge.accounts(since: start.date())
+            // A new account or a bank that came back needs earlier days than the rest.
+            if let earlier = try Sync.refetchStart(db, set, start: start, today: today) {
+                start = earlier
+                set = try await bridge.accounts(since: start.date())
+            }
         } catch let e as BridgeError {
             try? Sync.markFailed(db, e)
             throw e
@@ -429,6 +434,10 @@ final class Store {
                 let target = try syncTarget()
                 let device = cloud.device
                 let mode = syncMode
+                // Before the network: an edit keeps the time it was made if the server can't be reached.
+                if mode == .twoWay, try CategorySync.recordEdits(db, state: &cloud.state, device: device) {
+                    try saveCloudConfig()
+                }
                 let remote = try await target.read(except: device, createMissing: mode == .twoWay)
                 guard revision == cloudRevision else { continue }
                 peers = Dictionary(remote.map { ($0.device, $0.platform ?? "Device") }, uniquingKeysWith: { a, _ in a })
@@ -436,7 +445,13 @@ final class Store {
                     cloudError = nil
                     continue
                 }
-                let changed = try CategorySync.reconcile(db, state: &cloud.state, remote: remote, device: device, mode: mode)
+                var state = cloud.state
+                let changed = try CategorySync.reconcile(db, state: &state, remote: remote, device: device,
+                                                         mode: mode) { applying in
+                    self.cloud.state = applying
+                    try self.saveCloudConfig()
+                }
+                cloud.state = state
                 try saveCloudConfig()
                 if changed { reload() }
                 if mode == .twoWay {

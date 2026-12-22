@@ -151,6 +151,12 @@ public struct Txn: Identifiable, Hashable, Sendable {
         self.notes = notes
         self.source = source
     }
+
+    /// A transfer left out of spending and income. One put in a category by hand or by
+    /// rule counts like any other transaction.
+    public var isUncountedTransfer: Bool {
+        isTransfer && !((categorySource == .user || categorySource == .rule) && categoryID != nil)
+    }
 }
 
 public enum RuleField: String, Sendable, CaseIterable {
@@ -317,8 +323,9 @@ public func formatMoney(_ c: Cents) -> String {
 
 /// Whole dollars, rounded: "$48,210".
 public func formatMoneyShort(_ c: Cents) -> String {
-    let sign = c < 0 ? "-" : ""
-    return "\(sign)$\(groupThousands((c.magnitude + 50) / 100))"
+    let dollars = (c.magnitude + 50) / 100
+    let sign = c < 0 && dollars > 0 ? "-" : ""
+    return "\(sign)$\(groupThousands(dollars))"
 }
 
 private func groupThousands(_ n: UInt64) -> String {
@@ -364,7 +371,8 @@ public func parseMoney(_ s: String) -> Cents? {
     // Round half away from zero on the third decimal.
     let roundUp = fd.count > 2 && fd[2] >= 5
     while fd.count < 2 { fd.append(0) }
-    var cents = w * 100 + Int64(fd[0] * 10 + fd[1])
-    if roundUp { cents += 1 }
+    let (hundreds, tooLarge) = w.multipliedReportingOverflow(by: 100)
+    let (cents, overflow) = hundreds.addingReportingOverflow(Int64(fd[0] * 10 + fd[1]) + (roundUp ? 1 : 0))
+    guard !tooLarge, !overflow else { return nil }
     return negative ? -cents : cents
 }

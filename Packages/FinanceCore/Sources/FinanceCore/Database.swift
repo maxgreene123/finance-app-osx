@@ -224,9 +224,10 @@ public final class Database {
 
     public var lastInsertID: Int64 { sqlite3_last_insert_rowid(handle) }
 
-    /// Runs `body` in a transaction, rolling back if it throws.
+    /// Runs `body` in a transaction, rolling back if it throws. Immediate: a read
+    /// that later writes fails at once if another connection wrote.
     public func transaction<T>(_ body: () throws -> T) throws -> T {
-        try execute("BEGIN")
+        try execute("BEGIN IMMEDIATE")
         do {
             let result = try body()
             try execute("COMMIT")
@@ -407,6 +408,12 @@ public final class Database {
     public func txns(account: String, from: Day, before to: Day) throws -> [Txn] {
         try query("SELECT \(Self.txnColumns) FROM transactions WHERE account_id = ? AND date >= ? AND date < ?",
                   account, from, to, map: Self.txn)
+    }
+
+    /// Transactions in `account` dated on or before `day`.
+    public func txns(account: String, through day: Day) throws -> [Txn] {
+        try query("SELECT \(Self.txnColumns) FROM transactions WHERE account_id = ? AND date <= ?",
+                  account, day, map: Self.txn)
     }
 
     public func deleteTxn(_ id: String) throws {

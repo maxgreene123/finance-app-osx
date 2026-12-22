@@ -1,5 +1,9 @@
 // Built-in merchant rules, from the desktop app's src/categorize/defaults.rs.
-// Matched on word boundaries; the longest wins ("UBER EATS" over "UBER").
+// Matched on word boundaries; the longest wins ("UBER EATS" over "UBER"), after `tradeRules`.
+
+/// Rules checked before all others: a trade names the company it is in
+/// ("YOU SOLD STARBUCKS CORP").
+let tradeRules = ["YOU BOUGHT", "YOU SOLD", "REINVESTMENT"]
 
 let defaultRules: [(String, Sign, String)] = [
     ("PAYROLL", .inflow, "Income"),
@@ -39,10 +43,15 @@ let defaultRules: [(String, Sign, String)] = [
     ("PURCHASE INTO", .any, "Transfers"),
     ("REDEMPTION INTO", .any, "Transfers"),
     ("REDEMPTION FROM", .any, "Transfers"),
+    ("YOU BOUGHT", .any, "Transfers"),
+    ("YOU SOLD", .any, "Transfers"),
+    ("REINVESTMENT", .any, "Transfers"),
     ("RENT PAYMENT", .outflow, "Rent & Mortgage"),
     ("BILT RENT", .outflow, "Rent & Mortgage"),
     ("MORTGAGE", .outflow, "Rent & Mortgage"),
     ("MTG PYMT", .outflow, "Rent & Mortgage"),
+    ("RENT A CAR", .any, "Travel"),
+    ("RENT-A-CAR", .any, "Travel"),
     ("RENT", .outflow, "Rent & Mortgage"),
     ("TRADER JOE'S", .any, "Groceries"),
     ("WHOLE FOODS", .any, "Groceries"),

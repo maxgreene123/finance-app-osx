@@ -161,6 +161,42 @@ private final class Device {
         #expect(try mac.db.rules().count == 1)
     }
 
+    @Test func replacedDatabaseDoesNotDeleteOnOtherDevices() throws {
+        let mac = try Device("mac")
+        try mac.db.addCategory("Coffee", kind: .expense)
+        try mac.sync([], at: 100)
+        // The database is swapped for one without the category.
+        try mac.db.run("DELETE FROM categories WHERE name = 'Coffee'")
+        try mac.db.setMeta(CategorySync.databaseKey, "another")
+        let file = try mac.sync([], at: 200)
+        #expect(file.entries["category:Coffee"] == CategorySync.Entry(value: "expense", time: 100, device: "mac"))
+        #expect(try mac.db.categoryID("Coffee") != nil)
+    }
+
+    @Test func editBeatsAnEntryFromAFastClock() throws {
+        let mac = try Device("mac")
+        try mac.db.addCategory("Coffee", kind: .expense)
+        let ahead = CategorySync.File(device: "phone", entries: [
+            "category:Coffee": .init(value: "expense", time: 5000, device: "phone"),
+        ])
+        try mac.sync([ahead], at: 100)
+        try mac.db.run("UPDATE categories SET kind = 'income' WHERE name = 'Coffee'")
+        let file = try mac.sync([ahead], at: 200)
+        #expect(file.entries["category:Coffee"]?.value == "income")
+        #expect(file.entries["category:Coffee"]?.device == "mac")
+        #expect(try mac.db.categories().first { $0.name == "Coffee" }?.kind == .income)
+    }
+
+    @Test func goneTransactionIsNotARemovedChoice() throws {
+        let mac = try Device("mac")
+        try mac.addTxn("hold", "COFFEE SHOP")
+        try mac.db.setTxnCategory("hold", try mac.category("Dining"), source: .user)
+        try mac.sync([], at: 100)
+        try mac.db.deleteTxn("hold")
+        let file = try mac.sync([], at: 200)
+        #expect(file.entries["txn:hold"] == CategorySync.Entry(value: "Dining", time: 100, device: "mac"))
+    }
+
     @Test func ruleKeyKeepsPipesInPatterns() {
         let r = Rule(field: .merchant, matchType: .regex, pattern: "A|B", accountID: "acct", minCents: 100,
                      categoryID: 1)

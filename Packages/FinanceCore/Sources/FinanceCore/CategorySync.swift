@@ -73,6 +73,8 @@ public enum CategorySync {
         public var entries: [String: Entry] = [:]
         /// This device's values after its last sync, to tell which ones changed since.
         public var observed: [String: String] = [:]
+        /// The id of the database this state describes, also in its `meta` table.
+        public var database: String?
 
         public init() {}
     }
@@ -105,14 +107,132 @@ public enum CategorySync {
     /// key from `remote`. Returns the values this device's database must change to.
     public static func merge(_ state: inout State, local: [String: String], remote: [File],
                              device: String, now: Date = Date()) -> [String: String?] {
-        let time = now.timeIntervalSince1970
-        for key in Set(local.keys).union(state.observed.keys) where local[key] != state.observed[key] {
-            state.entries[key] = Entry(value: local[key], time: time, device: device)
-        }
+        stampEdits(&state, local: local, device: device, now: now.timeIntervalSince1970)
         for file in remote where file.version == 1 && file.device != device {
             mergeEntries(file.entries, into: &state.entries)
         }
         return differences(state.entries, local: local)
+    }
+
+    /// Records this device's changes since the last sync as edits made at `now`.
+    private static func stampEdits(_ state: inout State, local: [String: String], device: String, now: Double) {
+        for key in Set(local.keys).union(state.observed.keys) {
+            let value = local[key]
+            let known = state.entries[key]
+            if value == state.observed[key] { continue }
+            // A value that matches its entry was applied by a sync that didn't finish, not edited.
+            if let known, known.value == value { continue }
+            // Later than the entry it replaces, even when that device's clock runs fast.
+            let time = known.map { max(now, $0.time + 0.001) } ?? now
+            state.entries[key] = Entry(value: value, time: time, device: device)
+        }
+    }
+
+    /// The `txn:` keys whose transaction isn't in the database.
+    private static func missingTxns(_ db: Database, _ keys: some Sequence<String>) throws -> Set<String> {
+        var missing = Set<String>()
+        for key in keys {
+            guard let id = key.strippingPrefix("txn:") else { continue }
+            if try db.query("SELECT 1 FROM transactions WHERE id = ?", id, map: { _ in true }).isEmpty {
+                missing.insert(key)
+            }
+        }
+        return missing
+    }
+
+    /// Categories that no rule or manual choice uses.
+    private static let unusedCategory = """
+        name = ?
+        AND NOT EXISTS (SELECT 1 FROM rules WHERE category_id = categories.id)
+        AND NOT EXISTS (SELECT 1 FROM transactions
+                        WHERE category_id = categories.id AND category_source = 'user')
+        """
+
+    /// Drops changes that `apply` would leave undone, so they don't count as changes on
+    /// every sync. Their entries stay, to apply once they can.
+    private static func dropBlocked(_ db: Database, local: [String: String],
+                                    _ changes: inout [String: String?]) throws {
+        let missing = try missingTxns(db, changes.keys)
+        changes = changes.filter { change in
+            if missing.contains(change.key) { return false }
+            // Names are trimmed here but may not be on the device that sent them.
+            guard let value = change.value else { return true }
+            return local[change.key] != value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Applying these can free a category that is still in use now.
+        let freesCategories = changes.keys.contains { $0.hasPrefix("rule:") || $0.hasPrefix("txn:") }
+        var blocked: [String] = []
+        for (key, value) in changes {
+            guard let name = key.strippingPrefix("category:") else { continue }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let applies: Bool
+            if value != nil {
+                applies = try name == trimmed || db.categoryID(trimmed) == nil
+            } else if freesCategories {
+                applies = true
+            } else {
+                applies = try !db.query("SELECT 1 FROM categories WHERE \(unusedCategory)", name,
+                                        map: { _ in true }).isEmpty
+            }
+            if !applies { blocked.append(key) }
+        }
+        for key in blocked { changes.removeValue(forKey: key) }
+    }
+
+    static let databaseKey = "cloud_sync_db"
+
+    /// Takes the database's shared values as already seen, so the next sync brings them up
+    /// to date with the other devices instead of sending older values out as new edits.
+    /// Values that were never shared still go out. The id is always new.
+    private static func adopt(_ db: Database, _ state: inout State) throws {
+        let entries = state.entries
+        let id = UUID().uuidString
+        state.observed = try snapshot(db).filter { entries[$0.key] != nil }
+        try db.setMeta(databaseKey, id)
+        state.database = id
+    }
+
+    /// Adopts the database if it isn't the one the state describes, such as after
+    /// `finance.db` was erased or replaced. Otherwise everything missing from it would be
+    /// deleted on the other devices.
+    private static func checkDatabase(_ db: Database, _ state: inout State) throws {
+        let found = try db.meta(databaseKey)
+        switch (found, state.database) {
+        case (nil, nil):
+            let id = UUID().uuidString
+            try db.setMeta(databaseKey, id)
+            state.database = id
+        // The state was not saved after the id was made.
+        case (let id?, nil):
+            state.database = id
+        case let (found, known) where found == known:
+            break
+        default:
+            try adopt(db, &state)
+        }
+    }
+
+    /// Returns this device's values, with its edits since the last sync stamped `now`. A
+    /// choice whose transaction is gone isn't an edit: banks replace pending transactions,
+    /// and other devices may still have it.
+    private static func record(_ db: Database, _ state: inout State, device: String,
+                               now: Double) throws -> [String: String] {
+        try checkDatabase(db, &state)
+        let missing = try missingTxns(db, state.observed.keys)
+        state.observed = state.observed.filter { !missing.contains($0.key) }
+        let local = try snapshot(db)
+        stampEdits(&state, local: local, device: device, now: now)
+        state.observed = local
+        return local
+    }
+
+    /// Records local edits now, so they carry the time they were made even when the other
+    /// devices can't be reached until later. Returns whether the state changed.
+    public static func recordEdits(_ db: Database, state: inout State, device: String,
+                                   now: Date = Date()) throws -> Bool {
+        let before = (state.database, state.observed)
+        _ = try record(db, &state, device: device, now: now.timeIntervalSince1970)
+        return before != (state.database, state.observed)
     }
 
     private static func mergeEntries(_ incoming: [String: Entry], into entries: inout [String: Entry]) {
@@ -135,15 +255,19 @@ public enum CategorySync {
         guard !changes.isEmpty else { return }
         try db.transaction {
             var ids = Dictionary(try db.categories().map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
-            func categoryID(_ name: String, kind: CategoryKind = .expense) throws -> Int64 {
+            func categoryID(_ raw: String, kind: CategoryKind? = nil) throws -> Int64 {
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let id = ids[name] { return id }
+                // A built-in that was renamed here keeps its kind when another device still uses it.
+                let kind = kind ?? defaultCategories.first(where: { $0.0 == name })?.1 ?? .expense
                 let id = try db.addCategory(name, kind: kind)
                 ids[name] = id
                 return id
             }
             // Categories first, so rules and choices that use them get the right kind.
             for (key, value) in changes {
-                if let name = key.strippingPrefix("category:"), let value = value {
+                if let raw = key.strippingPrefix("category:"), let value = value {
+                    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     let kind = CategoryKind.parse(value)
                     if let id = ids[name] {
                         try db.run("UPDATE categories SET kind = ? WHERE id = ?", kind.rawValue, id)
@@ -175,12 +299,7 @@ public enum CategorySync {
             for (key, value) in changes where value == nil {
                 guard let name = key.strippingPrefix("category:"),
                       !defaultCategories.contains(where: { $0.0 == name }) else { continue }
-                try db.run("""
-                    DELETE FROM categories WHERE name = ?
-                    AND NOT EXISTS (SELECT 1 FROM rules WHERE category_id = categories.id)
-                    AND NOT EXISTS (SELECT 1 FROM transactions
-                                    WHERE category_id = categories.id AND category_source = 'user')
-                    """, name)
+                try db.run("DELETE FROM categories WHERE \(unusedCategory)", name)
             }
             try db.setCategoryIcons(icons)
         }
@@ -189,30 +308,34 @@ public enum CategorySync {
         }
     }
 
+    /// One merge against the other devices' files. Calls `save` with the new state before
+    /// changing the database, so after a crash the applied values aren't taken for local edits.
     public static func reconcile(_ db: Database, state: inout State, remote: [File],
-                                 device: String, mode: Mode = .twoWay, now: Date = Date()) throws -> Bool {
+                                 device: String, mode: Mode = .twoWay, now: Date = Date(),
+                                 save: (State) throws -> Void = { _ in }) throws -> Bool {
         switch mode {
         case .chooseSource: return false
         case .downloadFrom(let id):
             guard let file = remote.first(where: { $0.version == 1 && $0.device == id && id != device })
             else { throw MissingSource() }
-            return try download(file.entries, into: db, state: &state)
+            return try download(file.entries, into: db, state: &state, save: save)
         case .downloadAll:
             var entries: [String: Entry] = [:]
             for file in remote where file.version == 1 && file.device != device {
                 mergeEntries(file.entries, into: &entries)
             }
-            return try download(entries, into: db, state: &state)
+            return try download(entries, into: db, state: &state, save: save)
         case .twoWay: break
         }
         var next = state
-        if try db.query("SELECT EXISTS(SELECT 1 FROM transactions)", map: { $0.bool(0) }).first == false {
-            next.observed = next.observed.filter { !$0.key.hasPrefix("txn:") }
+        let local = try record(db, &next, device: device, now: now.timeIntervalSince1970)
+        var changes = merge(&next, local: local, remote: remote, device: device, now: now)
+        try dropBlocked(db, local: local, &changes)
+        if !changes.isEmpty {
+            try save(next)
+            try apply(changes, to: db)
+            next.observed = try snapshot(db)
         }
-        let local = try snapshot(db)
-        let changes = merge(&next, local: local, remote: remote, device: device, now: now)
-        try apply(changes, to: db)
-        next.observed = changes.isEmpty ? local : try snapshot(db)
         state = next
         return !changes.isEmpty
     }
@@ -221,13 +344,22 @@ public enum CategorySync {
         var errorDescription: String? { "Selected device has no sync file in this folder." }
     }
 
-    private static func download(_ entries: [String: Entry], into db: Database, state: inout State) throws -> Bool {
+    private static func download(_ entries: [String: Entry], into db: Database, state: inout State,
+                                 save: (State) throws -> Void) throws -> Bool {
+        try checkDatabase(db, &state)
         let local = try snapshot(db)
-        let changes = differences(entries, local: local)
-        try apply(changes, to: db)
-        let observed = changes.isEmpty ? local : try snapshot(db)
-        for key in entries.keys { state.observed[key] = observed[key] }
+        var changes = differences(entries, local: local)
+        try dropBlocked(db, local: local, &changes)
         mergeEntries(entries, into: &state.entries)
+        var observed = local
+        if !changes.isEmpty {
+            try save(state)
+            try apply(changes, to: db)
+            observed = try snapshot(db)
+        }
+        // Only downloaded keys become observed. Local-only edits can still be shared when
+        // two-way sync resumes.
+        for key in entries.keys { state.observed[key] = observed[key] }
         return !changes.isEmpty
     }
 
