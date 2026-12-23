@@ -28,6 +28,8 @@ public enum NextcloudError: Error, LocalizedError, Equatable {
     /// 401: the app password was revoked or is wrong.
     case signedOut
     case expired
+    /// Only when downloading: two-way sync creates the folder.
+    case missingFolder
     case http(Int)
     case network(String)
 
@@ -36,6 +38,7 @@ public enum NextcloudError: Error, LocalizedError, Equatable {
         case .notNextcloud: "That address doesn't answer like a Nextcloud server."
         case .signedOut: "Nextcloud no longer accepts this device. Stop syncing, then connect again."
         case .expired: "The sign-in took too long. Try again."
+        case .missingFolder: "The sync folder doesn't exist on Nextcloud yet."
         case .http(let code): "Nextcloud returned HTTP \(code)."
         case .network(let message): "Network error: \(message)"
         }
@@ -127,6 +130,8 @@ public struct Nextcloud: Sendable {
         case 404 where createMissing:
             try await makeFolder()
             return []
+        case 404:
+            throw NextcloudError.missingFolder
         default:
             throw NextcloudError.http(status)
         }
@@ -166,6 +171,14 @@ public struct Nextcloud: Sendable {
         }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw NextcloudError.notNextcloud }
         return reply.ocs.data.id
+    }
+
+    /// The user id the server reports, if the account goes by its login name and that is not
+    /// the id. Signing in saves the login name when the id can't be read, and then no path works.
+    public func correctedUserID() async -> String? {
+        guard account.userID == account.loginName, let id = try? await fetchUserID(), id != account.userID
+        else { return nil }
+        return id
     }
 
     private func send(_ method: String, _ url: URL, body: Data? = nil,
@@ -254,7 +267,19 @@ public struct Nextcloud: Sendable {
             var account = NextcloudAccount(server: flow.server, loginName: result.loginName,
                                            userID: result.loginName, folder: folderPath(folder))
             let client = Nextcloud(account: account, password: result.appPassword, session: session)
-            account.userID = (try? await client.fetchUserID()) ?? result.loginName
+            // Every path uses the id, so one failed request shouldn't decide it.
+            for _ in 0..<3 {
+                if let id = try? await client.fetchUserID() {
+                    account.userID = id
+                    break
+                }
+                try? await Task.sleep(for: interval)
+            }
+            // Cancelled meanwhile: don't leave an unused app password on the server.
+            if Task.isCancelled {
+                await Task { await client.revoke() }.value
+                throw CancellationError()
+            }
             return (account, result.appPassword)
         }
         throw NextcloudError.expired

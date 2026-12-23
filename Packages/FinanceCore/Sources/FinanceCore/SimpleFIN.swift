@@ -32,7 +32,11 @@ public struct SOrg: Decodable, Sendable {
     public var name: String?
     public var domain: String?
 
-    public var displayName: String { name ?? domain ?? "Bank" }
+    /// The bank's name, or its domain when the name is missing or blank.
+    public var displayName: String {
+        [name, domain].compactMap { $0 }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? "Bank"
+    }
     public var key: String { id ?? domain ?? displayName }
 }
 
@@ -71,7 +75,8 @@ public struct SAccount: Decodable, Sendable {
     public var currency: String?
     public var balance: SAmount
     public var availableBalance: SAmount?
-    public var transactions: [STxn]
+    /// Nil if the bank sent null: nothing is known, not that there are none.
+    public var transactions: [STxn]?
 
     enum CodingKeys: String, CodingKey {
         case id, name, org, currency, balance, transactions
@@ -86,29 +91,67 @@ public struct SAccount: Decodable, Sendable {
         currency = try c.decodeIfPresent(String.self, forKey: .currency)
         balance = try c.decode(SAmount.self, forKey: .balance)
         availableBalance = try c.decodeIfPresent(SAmount.self, forKey: .availableBalance)
-        transactions = try c.decodeIfPresent([STxn].self, forKey: .transactions) ?? []
+        transactions = c.contains(.transactions)
+            ? try c.decodeIfPresent([STxn].self, forKey: .transactions) : []
     }
 }
 
-/// A Bridge error entry: a plain string, or an object with "msg"/"message".
+/// A Bridge error entry: a plain string, or an object with "msg"/"message". Any other
+/// entry is shown as its JSON, since the bank it is about is found by name in the text.
 struct SError: Decodable, Sendable {
     let text: String
 
-    private struct Obj: Decodable {
-        var msg: String?
-        var message: String?
-        var code: String?
+    init(from decoder: Decoder) throws {
+        let json = try JSON(from: decoder)
+        switch json {
+        case .string(let s): text = s
+        case .object(let o):
+            if case .string(let s)? = o["msg"] ?? o["message"] { text = s } else { text = json.text }
+        default: text = json.text
+        }
     }
+}
+
+private enum JSON: Codable {
+    case null, bool(Bool), int(Int64), double(Double), string(String), array([JSON]), object([String: JSON])
 
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
-        if let s = try? c.decode(String.self) {
-            text = s
-        } else if let o = try? c.decode(Obj.self) {
-            text = o.msg ?? o.message ?? o.code ?? "Unknown SimpleFIN error"
+        if c.decodeNil() {
+            self = .null
+        } else if let v = try? c.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? c.decode(Int64.self) {
+            self = .int(v)
+        } else if let v = try? c.decode(Double.self) {
+            self = .double(v)
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? c.decode([JSON].self) {
+            self = .array(v)
         } else {
-            text = "Unknown SimpleFIN error"
+            self = .object(try c.decode([String: JSON].self))
         }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let v): try c.encode(v)
+        case .int(let v): try c.encode(v)
+        case .double(let v): try c.encode(v)
+        case .string(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        }
+    }
+
+    /// Compact with sorted keys, as the desktop app writes it.
+    var text: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "Unknown SimpleFIN error"
     }
 }
 
@@ -144,7 +187,8 @@ public enum BridgeError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .revoked: "SimpleFIN access was revoked. Create a new setup token and paste it in Settings."
+        case .revoked:
+            "SimpleFIN access was revoked. In Settings, choose Disconnect, Keep Data, then connect with a new setup token."
         case .paymentRequired: "Your SimpleFIN subscription needs payment at bridge.simplefin.org."
         case .other(let m): m
         }
@@ -161,11 +205,12 @@ public struct Bridge: Sendable {
             throw BridgeError.other("Invalid SimpleFIN access URL.")
         }
         guard parts.scheme == "https" else { throw BridgeError.other("SimpleFIN access URL must use HTTPS.") }
+        // Both come decoded; decoding again would change or drop one with a "%" in it.
         guard let u = parts.user, !u.isEmpty else {
             throw BridgeError.other("SimpleFIN access URL has no credentials.")
         }
-        user = u.removingPercentEncoding ?? u
-        pass = (parts.password ?? "").removingPercentEncoding ?? ""
+        user = u
+        pass = parts.password ?? ""
         parts.user = nil
         parts.password = nil
         guard let url = parts.url else { throw BridgeError.other("Invalid SimpleFIN access URL.") }

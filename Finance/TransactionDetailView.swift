@@ -68,7 +68,7 @@ struct TransactionDetailView: View {
                 .rowButtonStyle()
                 LabeledContent("Set by", value: sourceText(txn.categorySource))
             } footer: {
-                if txn.isTransfer {
+                if txn.isTransfer && !store.ledger.counts(txn) {
                     Text("Matched with an opposite amount in another of your accounts, so it isn't counted as spending or income.")
                 }
             }
@@ -89,15 +89,18 @@ struct TransactionDetailView: View {
             Section("Note") {
                 TextField("Add a note", text: $notes, axis: .vertical)
                     .lineLimit(1...6)
-                    .onSubmit { store.setNotes(txn, notes) }
+                    .onSubmit { store.saveNoteDrafts() }
             }
         }
         .formStyle(.grouped)
         .inlineTitle()
-        .onAppear { notes = txn.notes ?? "" }
-        .onDisappear { saveNotes(txn) }
+        .onAppear { notes = store.noteDrafts[txn.id] ?? txn.notes ?? "" }
+        // The store has the text too, to save it when a sync replaces this transaction or the
+        // app quits.
+        .onChange(of: notes) { store.noteDrafts[txn.id] = notes == (txn.notes ?? "") ? nil : notes }
+        .onDisappear { store.saveNoteDrafts() }
         // The app can be closed from the background without onDisappear.
-        .onChange(of: scenePhase) { _, phase in if phase != .active { saveNotes(txn) } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { store.saveNoteDrafts() } }
         // A dialog can't present over a sheet that is still dismissing.
         .sheet(isPresented: $pickingCategory, onDismiss: {
             rulePrompt = queuedPrompt
@@ -122,11 +125,6 @@ struct TransactionDetailView: View {
         } message: { p in
             Text("\(p.others) other transaction\(p.others == 1 ? "" : "s") match. Your own choices are never changed.")
         }
-    }
-
-    private func saveNotes(_ txn: Txn) {
-        let clean = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean != (txn.notes ?? "") { store.setNotes(txn, clean) }
     }
 
     private func sourceText(_ s: CategorySource) -> String {
@@ -162,16 +160,19 @@ struct CategoryPicker: View {
     @State private var query = ""
     @State private var editing: EditTarget?
     @State private var createdID: Int64?
+    @State private var deleting: FinanceCore.Category?
 
     /// What the editor sheet is open for.
     private enum EditTarget: Identifiable {
         case new(name: String)
         case icon(FinanceCore.Category)
+        case rename(FinanceCore.Category)
 
         var id: String {
             switch self {
             case .new: "new"
             case .icon(let c): "icon-\(c.id)"
+            case .rename(let c): "rename-\(c.id)"
             }
         }
     }
@@ -198,12 +199,11 @@ struct CategoryPicker: View {
                     Section {
                         Button("Automatic", systemImage: "wand.and.stars") { choose(nil) }
                     } footer: {
-                        Text("Clears your choice so rules and built-in merchant matching decide. To change a category's icon, \(longPress) it.")
+                        Text("Clears your choice so rules and built-in merchant matching decide. To change a category's icon, or to rename or delete one you made, \(longPress) it.")
                     }
                 }
             }
             .navigationTitle("Category")
-            .noticeAlert()
             .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -223,8 +223,20 @@ struct CategoryPicker: View {
                 switch target {
                 case .new(let name): CategoryEditor(category: nil, name: name) { createdID = $0 }
                 case .icon(let c): CategoryEditor(category: c)
+                case .rename(let c): CategoryEditor(category: c, renaming: true)
                 }
             }
+            .confirmationDialog(
+                deleting.map { "Delete “\($0.name)”?" } ?? "",
+                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible,
+                presenting: deleting
+            ) { c in
+                Button("Delete Category", role: .destructive) { store.deleteCategory(c) }
+            } message: { c in
+                Text(deleteWarning(c))
+            }
+            .noticeAlert() // Around the editor's sheet, so it knows when that covers it.
         }
         .presentationDetents([.medium, .large])
         #if os(macOS)
@@ -238,6 +250,15 @@ struct CategoryPicker: View {
         #else
         "Control-click"
         #endif
+    }
+
+    private func deleteWarning(_ c: FinanceCore.Category) -> String {
+        let (txns, rules) = store.usage(of: c)
+        var parts: [String] = []
+        if rules > 0 { parts.append("deletes \(rules) rule\(rules == 1 ? "" : "s")") }
+        if txns > 0 { parts.append("categorizes \(txns) transaction\(txns == 1 ? "" : "s") again") }
+        let effect = parts.isEmpty ? "No transactions or rules use it." : "This also \(parts.joined(separator: " and "))."
+        return store.isCloudSyncOn && store.syncMode == .twoWay ? "\(effect) Your other devices follow." : effect
     }
 
     private func row(_ c: FinanceCore.Category) -> some View {
@@ -256,8 +277,13 @@ struct CategoryPicker: View {
         }
         .tint(.primary)
         .rowButtonStyle()
+        .accessibilityAddTraits(c.id == selected ? .isSelected : [])
         .contextMenu {
             Button("Change Icon…", systemImage: "square.grid.2x2") { editing = .icon(c) }
+            if !c.isBuiltIn {
+                Button("Rename…", systemImage: "pencil") { editing = .rename(c) }
+                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = c }
+            }
         }
     }
 }

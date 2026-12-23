@@ -87,6 +87,7 @@ struct CategoryIcon: View {
     var body: some View {
         let s = CategoryStyle.of(name)
         IconTile(symbol: name.flatMap { store.categoryIcons[$0] } ?? s.symbol, color: s.color, size: size)
+            .accessibilityHidden(true) // The category's name is next to it.
     }
 }
 
@@ -98,6 +99,8 @@ struct AmountPill: View {
         Text(formatMoney(cents))
             .font(.callout.weight(.semibold))
             .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(tint.opacity(0.16), in: .capsule)
@@ -116,6 +119,29 @@ struct Card<Content: View>: View {
     }
 }
 
+/// Goes in an HStack: a title with an amount at the end of the line, or below it at
+/// accessibility text sizes, where both don't fit next to each other.
+struct TitleAndAmount<Title: View, Amount: View>: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var minGap: CGFloat?
+    @ViewBuilder var title: Title
+    @ViewBuilder var amount: Amount
+
+    var body: some View {
+        if textSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                amount
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            title
+            Spacer(minLength: minGap)
+            amount
+        }
+    }
+}
+
 struct CardLabel: View {
     let title: String
     let symbol: String
@@ -128,32 +154,46 @@ struct CardLabel: View {
     }
 }
 
-/// Shows `Store.notice`. Sheets need their own; alerts can't present under one.
+extension EnvironmentValues {
+    /// How many sheets with a notice alert of their own are over the view that has one.
+    @Entry fileprivate var sheetsAbove: Binding<Int>?
+}
+
+/// Shows `Store.notice`. Every sheet needs its own: an alert from the view under a sheet closes
+/// the sheet, so only the one in front takes a notice.
 /// Only an active window takes a new notice, so on Mac it shows once, in the window in use.
 private struct NoticeAlert: ViewModifier {
     @Environment(Store.self) private var store
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.sheetsAbove) private var sheetsAboveParent
+    @State private var sheetsAbove = 0
     @State private var shown: Store.Notice?
 
     func body(content: Content) -> some View {
         content
+            .environment(\.sheetsAbove, $sheetsAbove)
             .alert(shown?.title ?? "", isPresented: Binding(
                 get: { shown != nil },
-                set: { if !$0 { shown = nil; store.notice = nil } }
+                set: { if !$0 { shown = nil } }
             ), presenting: shown) { _ in
-                Button("OK") {}
+                // Not when the alert goes away: a sheet that closes takes it along unread, and
+                // then the view behind the sheet shows it.
+                Button("OK") { store.notice = nil }
             } message: { n in
                 Text(n.message)
             }
             .onChange(of: store.notice?.id, initial: true) { update() }
             .onChange(of: appearsActive) { update() }
+            .onChange(of: sheetsAbove) { update() }
+            .onAppear { sheetsAboveParent?.wrappedValue += 1 }
+            .onDisappear { sheetsAboveParent?.wrappedValue -= 1 }
     }
 
     /// Kept once shown, so the alert stays up if the window stops looking active.
     private func update() {
         if store.notice == nil {
             shown = nil
-        } else if appearsActive {
+        } else if appearsActive, sheetsAbove == 0 {
             shown = store.notice
         }
     }
@@ -223,6 +263,7 @@ extension Color {
 
 /// Inflows green, transfers muted.
 struct AmountText: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let txn: Txn
 
     var body: some View {
@@ -231,13 +272,17 @@ struct AmountText: View {
             .fontWeight(.semibold)
             .foregroundStyle(txn.isTransfer ? AnyShapeStyle(.secondary)
                              : txn.amountCents > 0 ? AnyShapeStyle(.green) : AnyShapeStyle(.primary))
+            // Large text wraps it in the middle of the number. Smaller sizes stay as they are:
+            // any of these changes how the row divides its width.
+            .lineLimit(textSize.isAccessibilitySize ? 1 : nil)
+            .minimumScaleFactor(textSize.isAccessibilitySize ? 0.5 : 1)
+            .fixedSize(horizontal: textSize == .xxxLarge, vertical: false)
     }
 }
 
 extension Day {
     /// "Today", "Yesterday", or "Mon, Nov 17".
-    var relativeTitle: String {
-        let today = Day.today()
+    func relativeTitle(today: Day) -> String {
         if self == today { return "Today" }
         if self == today - 1 { return "Yesterday" }
         let sameYear = components.year == today.components.year

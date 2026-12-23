@@ -42,6 +42,12 @@ public struct Ledger: Sendable {
         netWorth = accounts.lazy.filter { !$0.hidden }.reduce(0) { $0 + $1.balanceCents }
     }
 
+    /// Whether a transaction is spending or income: not a transfer, matched or put in a
+    /// category of that kind.
+    public func counts(_ t: Txn) -> Bool {
+        !t.isUncountedTransfer && t.categoryID.flatMap { categoryByID[$0]?.kind } != .transfer
+    }
+
     /// Visible accounts, dated in [from, to]. A transfer counts only when it was
     /// put in a category by hand or by rule.
     private func forEachCounted(from: Day, to: Day, _ body: (Txn) -> Void) {
@@ -143,4 +149,17 @@ public struct Ledger: Sendable {
         out.append(now)
         return out
     }
+}
+
+/// Change over a series of balances, "3.2%" or "+$32". Percent only makes sense for positive
+/// balances; debts show the dollars, and so does a percentage that rounds to 0. Nil when
+/// the change rounds to $0.
+public func changeLabel(from first: Cents, to current: Cents) -> String? {
+    let change = current - first
+    if abs(change) < 50 { return nil }
+    let part = Double(change) / Double(first)
+    if first > 0 && current >= 0 && abs(part) >= 0.0005 {
+        return part.formatted(.percent.precision(.fractionLength(1)).rounded(rule: .toNearestOrAwayFromZero))
+    }
+    return (change > 0 ? "+" : "") + formatMoneyShort(change)
 }

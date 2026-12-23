@@ -78,6 +78,26 @@ private func fixture(_ name: String) throws -> AccountSet {
         #expect(normalizeMerchant("AT&T *PAYMENT 800-331-0500 TX") == "AT&T")
     }
 
+    @Test func normalizesLikeTheDesktopApp() {
+        // An accent sent as its own character leaves the letter under it.
+        #expect(normalizeMerchant("CAFE\u{301} NERO") == "CAFE NERO")
+        #expect(normalizeMerchant("CAF\u{C9} NERO") == "CAF NERO")
+        #expect(normalizeMerchant("KROGER CARD 1234\n") == "KROGER CARD")
+    }
+
+    @Test func amountLimitsOfARuleAreTakenAsWritten() throws {
+        let db = try Database.inMemory()
+        let home = try db.categoryID("Home")!
+        func source(min: Cents? = nil, max: Cents? = nil) -> CategorySource {
+            let rule = Rule(pattern: "QWERTY", minCents: min, maxCents: max, categoryID: home)
+            return Categorizer(rules: [rule], categories: [])
+                .categorize(sampleTxn("t", "a1", "2026-11-01", "QWERTY", -300)).1
+        }
+        #expect(source(min: 300, max: 300) == .rule)
+        #expect(source(min: 301) == .none && source(max: 299) == .none)
+        #expect(source(min: -500) == .rule && source(max: -500) == .none)
+    }
+
     @Test func wordBoundaries() {
         #expect(containsWord("SHELL OIL 123", "SHELL"))
         #expect(!containsWord("SHELLFISH SHACK", "SHELL"))
@@ -156,6 +176,25 @@ private func fixture(_ name: String) throws -> AccountSet {
         #expect(try isTransfer("pay-out") && isTransfer("pay-in"))
         #expect(try !isTransfer("grocery") && !isTransfer("refund") && !isTransfer("far") && !isTransfer("far-out"))
     }
+
+    /// Equally good pairs go to the oldest row, then to the one stored first.
+    @Test func equallyGoodPairsPickTheSameRowsAsTheDesktopApp() throws {
+        let db = try Database.inMemory()
+        try db.upsertAccount(sampleAccount("chk", "depository", 100000))
+        try db.upsertAccount(sampleAccount("amex", "credit", -50000))
+        try db.upsertAccount(sampleAccount("sav", "depository", 100000))
+        let rows: [(String, String, String, String, Cents)] = [
+            ("after", "amex", "2026-11-07", "THANK YOU", 5000),
+            ("out", "chk", "2026-11-05", "AMEX EPAYMENT", -5000),
+            ("before", "amex", "2026-11-03", "THANK YOU", 5000),
+            ("z", "sav", "2026-11-20", "TRANSFER", 700),
+            ("a", "amex", "2026-11-20", "TRANSFER", 700),
+            ("move", "chk", "2026-11-20", "TRANSFER", -700),
+        ]
+        for (id, acc, date, name, amt) in rows { try db.upsertTxn(sampleTxn(id, acc, date, name, amt)) }
+        try Transfers.detect(db)
+        #expect(try Set(db.allTxns().filter(\.isTransfer).map(\.id)) == ["out", "before", "move", "z"])
+    }
 }
 
 @Suite struct SyncTests {
@@ -219,6 +258,15 @@ private func fixture(_ name: String) throws -> AccountSet {
         #expect(Sync.guessKind(name: "Mystery", institution: "Bank", balance: -5) == "credit")
     }
 
+    @Test func accountNicknamesDoNotMakeACheckingAccountACard() {
+        for (name, bank) in [("Chase Sapphire Checking", "Chase"), ("PLATINUM SAVINGS", "Wells Fargo"),
+                             ("Auto-Save Savings", "Bank")] {
+            #expect(Sync.guessKind(name: name, institution: bank, balance: 100) == "depository", "\(name)")
+        }
+        #expect(Sync.guessKind(name: "Sapphire Preferred", institution: "Chase", balance: 0) == "credit")
+        #expect(Sync.guessKind(name: "Savings Secured Card", institution: "Bank", balance: 0) == "credit")
+    }
+
     @Test func parsesAccessURLAndAccountSet() throws {
         let b = try Bridge(accessURL: "https://user123:secret456@bridge.simplefin.org/simplefin")
         #expect(b.user == "user123" && b.pass == "secret456")
@@ -230,6 +278,39 @@ private func fixture(_ name: String) throws -> AccountSet {
         #expect(set.accounts.count == 3)
         #expect(set.accounts[0].balance.cents == 421033)
         #expect(set.messages == ["Connection to Discover may need attention"])
+    }
+
+    @Test func accessURLCredentialsAreDecodedOnce() throws {
+        let b = try Bridge(accessURL: "https://me%40home:a%2Fb+c==@example.com/x")
+        #expect(b.user == "me@home" && b.pass == "a/b+c==")
+        #expect(try Bridge(accessURL: "https://u:100%25x@example.com/x").pass == "100%x")
+        #expect(try Bridge(accessURL: "https://u:100%2541@example.com/x").pass == "100%41")
+    }
+
+    @Test func nullFieldsReadAsMissing() throws {
+        let set = try JSONDecoder().decode(AccountSet.self, from: Data("""
+            {"errors": null, "accounts": [
+              {"id": "A", "name": "Checking", "org": null, "balance": "1.00", "transactions": null},
+              {"id": "B", "name": "Card", "balance": null, "transactions": [
+                {"id": "T", "posted": null, "amount": "-1.00", "description": null, "pending": null}]}]}
+            """.utf8))
+        #expect(set.messages.isEmpty && set.accounts[0].transactions?.count == nil)
+        #expect(set.accounts[1].balance.cents == nil)
+        let t = try #require(set.accounts[1].transactions?.first)
+        #expect(t.posted == 0 && t.description.isEmpty && !t.pending)
+    }
+
+    /// The bank an error is about is found by its name, so none of the text may be lost.
+    @Test func errorsInOtherFormsKeepTheirText() throws {
+        let set = try JSONDecoder().decode(AccountSet.self, from: Data(#"""
+            {"errlist": [{"code": 403, "msg": "Bank A failed"}, {"message": "Bank B failed"},
+                         {"org": "Bank C", "code": "con.auth", "tries": [1, true, null]},
+                         {"msg": null, "message": "a/b"}],
+             "errors": ["Bank A failed", 7], "accounts": []}
+            """#.utf8))
+        #expect(set.messages == ["Bank A failed", "Bank B failed",
+                                 #"{"code":"con.auth","org":"Bank C","tries":[1,true,null]}"#,
+                                 #"{"message":"a/b","msg":null}"#, "7"])
     }
 
     @Test func rejectsGarbageSetupToken() async {
@@ -456,6 +537,79 @@ private func noon(_ s: String) -> Int64 { Int64(day(s).ordinal) * 86400 + 43200 
         #expect(try db.meta(Sync.importCleanupKey) == "1")
     }
 
+    @Test func holdPostingUnderItsOwnIDReplacesTheImportedCopy() throws {
+        let db = try Database.inMemory()
+        try Sync.apply(db, try accountSet(""), windowStart: day("2026-11-01"), today: day("2026-11-14"),
+                       calendar: utc)
+        let dining = try db.categoryID("Dining")
+        try db.upsertTxn(Txn(id: "copy", accountID: "sfin:A", date: day("2026-11-15"), name: "TRADER JOES",
+                             amountCents: -5421, categoryID: dining, categorySource: .user, source: "csv"))
+        for (date, pending) in [("2026-11-15", true), ("2026-11-16", false)] {
+            let row = """
+                {"id": "T", "posted": \(noon(date)), "amount": "-54.21", "description": "TRADER JOES",
+                 "pending": \(pending)}
+                """
+            try Sync.apply(db, try accountSet(row), windowStart: day("2026-11-01"), today: day(date), calendar: utc)
+        }
+        #expect(try db.allTxns().map(\.id) == ["sfin:A:T"])
+        let t = try db.txn("sfin:A:T")!
+        #expect(t.categoryID == dining && t.categorySource == .user)
+    }
+
+    @Test func holdWithAnImportedCopyOfItsPostedRowPassesOnTheCategory() throws {
+        let db = try Database.inMemory()
+        let hold = """
+            {"id": "P", "posted": \(noon("2026-11-10")), "amount": "-80.00", "description": "HOTEL", "pending": true}
+            """
+        try Sync.apply(db, try accountSet(hold), windowStart: day("2026-11-01"), today: day("2026-11-10"),
+                       calendar: utc)
+        let travel = try db.categoryID("Travel")
+        try db.setTxnCategory("sfin:A:P", travel, source: .user)
+        // Dated too far from the hold for the desktop app to skip it when importing.
+        try db.upsertTxn(Txn(id: "copy", accountID: "sfin:A", date: day("2026-11-14"), name: "HOTEL",
+                             amountCents: -8000, source: "csv"))
+        let posted = """
+            {"id": "T", "posted": \(noon("2026-11-14")), "amount": "-80.00", "description": "HOTEL"}
+            """
+        try Sync.apply(db, try accountSet(posted), windowStart: day("2026-11-01"), today: day("2026-11-14"),
+                       calendar: utc)
+        #expect(try db.allTxns().map(\.id) == ["sfin:A:T"])
+        let t = try db.txn("sfin:A:T")!
+        #expect(t.categoryID == travel && t.categorySource == .user)
+    }
+
+    @Test func errorOfABankWithoutAccountsFollowsTheBridge() throws {
+        let db = try Database.inMemory()
+        func sync(errors: String = "") throws -> Item {
+            try Sync.apply(db, try accountSet("", errors: errors), windowStart: day("2026-11-01"),
+                           today: day("2026-11-17"), calendar: utc)
+            return try db.items().first { $0.id == "gone" }!
+        }
+        try db.upsertItem(id: "gone", institutionID: nil, name: "Gone Credit Union")
+        try db.run("UPDATE items SET last_sync = '2026-11-10T12:00:00Z', status = 'relink', error = 'revoked'")
+
+        // An error that names no bank can be about this one.
+        #expect(try sync(errors: #""Something went wrong""#).status == "relink")
+        let named = try sync(errors: #""Connection to Gone Credit Union may need attention""#)
+        #expect(named.status == "error" && named.error == "Connection to Gone Credit Union may need attention")
+
+        // Removed on the Bridge: no accounts, and no error about it.
+        let removed = try sync()
+        #expect(removed.status == "ok" && removed.error == nil)
+        #expect(removed.lastSync == "2026-11-10T12:00:00Z")
+        try db.run("UPDATE items SET last_sync = '2026-11-16T12:00:00Z' WHERE item_id != 'gone'")
+        #expect(try Sync.windowStart(db, today: day("2026-11-17"), calendar: utc) == day("2026-11-09"))
+    }
+
+    @Test func holdWithoutADateKeepsTheDayItWasFirstSeen() throws {
+        let db = try Database.inMemory()
+        let hold = #"{"id": "P", "posted": 0, "amount": "-5.00", "description": "CAFE", "pending": true}"#
+        for today in ["2026-11-15", "2026-11-17"] {
+            try Sync.apply(db, try accountSet(hold), windowStart: day("2026-11-01"), today: day(today), calendar: utc)
+            #expect(try db.txn("sfin:A:P")?.date == day("2026-11-15"))
+        }
+    }
+
     @Test func transferPutInACategoryCountsAsSpending() throws {
         let db = try Database.inMemory()
         try db.upsertAccount(sampleAccount("a1", "depository", 1000))
@@ -475,5 +629,511 @@ private func noon(_ s: String) -> Int64 { Int64(day(s).ordinal) * 86400 + 43200 
         #expect(spend.map(\.spentCents) == [1000])
         // A category with more refunds than purchases still lowers the total.
         #expect(ledger.cashflow(from: day("2026-11-01"), to: day("2026-11-30")).spending == -500)
+    }
+}
+
+private func november(_ d: Int) -> Day { Day(year: 2026, month: 11, day: d)! }
+
+/// A transaction as the Bridge sends it, dated in November 2026.
+private func bankRow(_ id: String, _ d: Int, _ amount: String, _ name: String, held: Bool = false) -> String {
+    """
+    {"id": "\(id)", "posted": \(noon(november(d).iso)), "amount": "\(amount)", "description": "\(name)",
+     "pending": \(held)}
+    """
+}
+
+/// One sync of account `sfin:A` on a day in November 2026.
+private func sync(_ db: Database, on d: Int, _ rows: [String], errors: String = "") throws {
+    try Sync.apply(db, try accountSet(rows.joined(separator: ","), errors: errors), windowStart: november(1),
+                   today: november(d), calendar: utc)
+}
+
+/// Holds that post with another amount, and what must not be taken for one.
+@Suite struct ChangedHoldTests {
+    private func ids(_ db: Database) throws -> [String] { try db.allTxns().map(\.id).sorted() }
+
+    /// A database with the hold `sfin:A:P`, put in Dining by hand.
+    private func editedHold(_ amount: String, _ name: String, others: [String] = []) throws -> Database {
+        let db = try Database.inMemory()
+        try sync(db, on: 10, others + [bankRow("P", 10, amount, name, held: true)])
+        try db.setTxnCategory("sfin:A:P", try db.categoryID("Dining"), source: .user)
+        return db
+    }
+
+    @Test func holdPostingWithAnotherAmountPassesOnItsEdits() throws {
+        for (name, held, posted) in [
+            ("TST* JOES PIZZA", "-50.00", "-60.00"),
+            // Paid abroad: the exchange rate moved.
+            ("BISTRO PARIS", "-54.21", "-53.90"),
+            // What a gas pump holds before it knows the price.
+            ("SHELL OIL 57444", "-175.00", "-45.12"),
+            ("SHELL OIL 57444", "-1.00", "-45.12"),
+        ] {
+            let db = try editedHold(held, name)
+            try db.setTxnNotes("sfin:A:P", "team lunch")
+            try sync(db, on: 12, [bankRow("T", 12, posted, name)])
+            #expect(try ids(db) == ["sfin:A:T"], "\(name) \(held)")
+            let t = try #require(try db.txn("sfin:A:T"))
+            #expect(try t.categoryID == db.categoryID("Dining") && t.categorySource == .user)
+            #expect(t.notes == "team lunch" && t.amountCents == parseMoney(posted))
+        }
+    }
+
+    @Test func holdIsNotMergedWithAnotherVisit() throws {
+        typealias Rows = [(name: String, day: Int, amount: String)]
+        let cafe = "CAFE"
+        // Other holds of the same sync, those still held in the next one, and what posted by then.
+        let cases: [(String, others: Rows, still: Rows, posted: Rows)] = [
+            ("two posted rows fit", [], [], [(cafe, 11, "-60.00"), (cafe, 11, "-58.00")]),
+            ("the other hold fits too", [(cafe, 10, "-48.00")], [], [(cafe, 11, "-57.60")]),
+            ("the other hold is still held", [(cafe, 10, "-48.00")], [(cafe, 10, "-48.00")],
+             [(cafe, 11, "-57.60")]),
+            ("the other hold has the amount", [(cafe, 10, "-60.00")], [], [(cafe, 11, "-60.00")]),
+            ("too much for a tip", [], [], [(cafe, 11, "-70.00")]),
+            ("much less", [], [], [(cafe, 11, "-20.00")]),
+            ("another shop", [], [], [("BAR", 11, "-60.00")]),
+            ("posted before the hold", [], [], [(cafe, 7, "-60.00")]),
+            ("too long after", [], [], [(cafe, 18, "-60.00")]),
+            ("a refund", [], [], [(cafe, 11, "60.00")]),
+        ]
+        #expect(cases.count == 10)
+        func rows(_ rows: Rows, _ id: String, held: Bool) -> [String] {
+            rows.enumerated().map { bankRow("\(id)\($0)", $1.day, $1.amount, $1.name, held: held) }
+        }
+        for (name, others, still, posted) in cases {
+            let db = try editedHold("-50.00", cafe, others: rows(others, "H", held: true))
+            try sync(db, on: 11, rows(still, "H", held: true) + rows(posted, "T", held: false))
+            #expect(try ids(db).contains("sfin:A:P"), "\(name)")
+            for t in try db.allTxns() {
+                #expect((t.categorySource == .user) == (t.id == "sfin:A:P"), "\(name)")
+            }
+        }
+    }
+
+    @Test func onlyAGasPumpsHoldPostsWithAnyAmount() throws {
+        for (name, held) in [("VENMO PAYMENT", "-100.00"), ("SHELL OIL", "-5.40")] {
+            let db = try editedHold(held, name)
+            try sync(db, on: 11, [bankRow("T", 11, "-20.00", name)])
+            #expect(try ids(db) == ["sfin:A:P", "sfin:A:T"], "\(name)")
+        }
+    }
+
+    /// Money in has no tips, and an amount near the limit of what fits in a number must not
+    /// stop the sync.
+    @Test func holdsOfAnySizeAndSignAreCompared() throws {
+        for held in ["50.00", "-90000000000000000.00", "90000000000000000.00"] {
+            let db = try editedHold(held, "CAFE")
+            try sync(db, on: 11, [bankRow("T", 11, "-60.00", "CAFE"), bankRow("U", 11, "60.00", "CAFE")])
+            #expect(try ids(db) == ["sfin:A:P", "sfin:A:T", "sfin:A:U"], "\(held)")
+        }
+    }
+
+    @Test func errorNamingNoBankKeepsEditedHolds() throws {
+        let db = try editedHold("-50.00", "CAFE")
+        // The hold can be missing because of the error, and the new row be another visit.
+        let posted = [bankRow("T", 12, "-60.00", "CAFE")]
+        try sync(db, on: 20, posted, errors: #""Something went wrong""#)
+        #expect(try ids(db) == ["sfin:A:P", "sfin:A:T"])
+        try sync(db, on: 20, posted)
+        #expect(try ids(db) == ["sfin:A:T"])
+        #expect(try db.txn("sfin:A:T")?.categorySource != .user)
+    }
+
+    @Test func bankWithAnEmptyNameIsNotBlamedForEveryError() throws {
+        let db = try Database.inMemory()
+        // Stored by an older version.
+        try db.upsertItem(id: "old", institutionID: nil, name: "")
+        try db.upsertItem(id: "older", institutionID: nil, name: " ")
+        let set = try JSONDecoder().decode(AccountSet.self, from: Data("""
+            {"errors": ["Connection to Other Bank may need attention"], "accounts": [
+              {"id": "A", "name": "Checking", "org": {"name": " ", "domain": "bank.example"}, "balance": "1.00"}]}
+            """.utf8))
+        try Sync.apply(db, set, windowStart: november(1), today: november(10), calendar: utc)
+        let items = try db.items()
+        #expect(items.count == 3 && items.allSatisfy { $0.status == "ok" })
+        #expect(items.contains { $0.institutionName == "bank.example" })
+        // The error names none of them, so nothing counts as synced.
+        #expect(items.allSatisfy { $0.lastSync == nil })
+    }
+
+    @Test func blankBankNamesFallBackToTheDomain() {
+        #expect(SOrg(name: "Chase", domain: "chase.com").displayName == "Chase")
+        #expect(SOrg(name: "", domain: "chase.com").displayName == "chase.com")
+        #expect(SOrg(name: " ", domain: "").displayName == "Bank")
+        #expect(SOrg().displayName == "Bank")
+    }
+}
+
+/// Fixes from the review of the desktop app's sync, with its tests.
+@Suite struct ReviewedSyncTests {
+    private func ids(_ db: Database) throws -> [String] { try db.allTxns().map(\.id).sorted() }
+    private func total(_ db: Database) throws -> Cents { try db.allTxns().map(\.amountCents).reduce(0, +) }
+
+    /// A row imported from a file by the desktop app.
+    private func fileCopy(_ db: Database, _ id: String, _ d: Int, _ name: String, _ amount: Cents) throws {
+        try db.upsertTxn(Txn(id: id, accountID: "sfin:A", date: november(d), name: name, amountCents: amount,
+                             source: "csv"))
+    }
+
+    private func choose(_ db: Database, _ id: String) throws {
+        try db.setTxnCategory(id, try db.categoryID("Dining"), source: .user)
+    }
+
+    /// The import skips one row per hold it finds, so a second one is another purchase.
+    @Test func postingHoldKeepsASecondPurchaseTheImportAdded() throws {
+        for day in [14, 15, 16] {
+            let db = try Database.inMemory()
+            try sync(db, on: 15, [bankRow("H", 15, "-4.50", "BLUE BOTTLE", held: true)])
+            try fileCopy(db, "csv1", day, "BLUE BOTTLE", -450)
+            try sync(db, on: 16, [bankRow("H", 16, "-4.50", "BLUE BOTTLE")])
+            #expect(try total(db) == -900, "second purchase on the \(day)th")
+        }
+    }
+
+    @Test func postingHoldKeepsTheSamePurchaseOfAnotherDay() throws {
+        // The copy's day; the hold is from the 15th and posts on the 16th.
+        for (day, left) in [(13, -580), (14, -580), (15, -290), (16, -290), (17, -580)] {
+            let db = try Database.inMemory()
+            try sync(db, on: 14, [])
+            try fileCopy(db, "csv1", day, "MTA FARE", -290)
+            try sync(db, on: 15, [bankRow("H", 15, "-2.90", "MTA FARE", held: true)])
+            try sync(db, on: 16, [bankRow("H", 16, "-2.90", "MTA FARE")])
+            #expect(try total(db) == Cents(left), "copy of the \(day)th")
+        }
+    }
+
+    @Test func undatedHoldListedForLongPassesOnItsCategory() throws {
+        func listedUntilThe11th(_ name: String) throws -> Database {
+            let db = try Database.inMemory()
+            for d in [1, 6, 11] {
+                try sync(db, on: d, [#"{"id": "P", "posted": 0, "amount": "-80.00", "description": "\#(name)", "pending": true}"#])
+                try choose(db, "sfin:A:P")
+            }
+            return db
+        }
+        // Under another name, on the day it was made or the day after it was last listed.
+        for d in [1, 12] {
+            let db = try listedUntilThe11th("HTL AUTH 991")
+            try sync(db, on: 12, [bankRow("T", d, "-80.00", "MARRIOTT")])
+            #expect(try ids(db) == ["sfin:A:T"])
+            #expect(try db.txn("sfin:A:T")?.categorySource == .user)
+        }
+        // With a day between the hold going and its row arriving.
+        var db = try listedUntilThe11th("MARRIOTT")
+        try sync(db, on: 12, [])
+        try sync(db, on: 13, [bankRow("T", 13, "-80.00", "MARRIOTT")])
+        #expect(try db.txn("sfin:A:T")?.categorySource == .user)
+        // Never posted: it goes a week after it was last listed.
+        db = try listedUntilThe11th("MARRIOTT")
+        try sync(db, on: 18, [])
+        #expect(try ids(db) == ["sfin:A:P"])
+        // The desktop app reads the same value.
+        #expect(try db.meta(Sync.holdsListedKey) == #"{"sfin:A:P":"2026-11-11"}"#)
+        try sync(db, on: 19, [])
+        #expect(try ids(db).isEmpty)
+        #expect(try db.meta(Sync.holdsListedKey) == "{}")
+    }
+
+    @Test func datedHoldListedForLongWaitsForItsPostedRow() throws {
+        let db = try Database.inMemory()
+        for d in [5, 10, 16] { try sync(db, on: d, [bankRow("P", 5, "-300.00", "HOTEL", held: true)]) }
+        try choose(db, "sfin:A:P")
+        // Gone a day before its row comes.
+        try sync(db, on: 17, [])
+        try sync(db, on: 18, [bankRow("T", 18, "-300.00", "HOTEL")])
+        #expect(try ids(db) == ["sfin:A:T"])
+        let kept = try #require(try db.txn("sfin:A:T"))
+        #expect(try kept.categoryID == db.categoryID("Dining") && kept.categorySource == .user)
+    }
+
+    @Test func noteOfTheCopyDoesNotCostTheHoldsCategory() throws {
+        let (held, row) = (bankRow("P", 10, "-80.00", "HOTEL", held: true), bankRow("T", 14, "-80.00", "HOTEL"))
+        var db = try Database.inMemory()
+        try sync(db, on: 9, [])
+        try sync(db, on: 10, [held])
+        try choose(db, "sfin:A:P")
+        try fileCopy(db, "copy", 14, "HOTEL", -8000)
+        try db.setTxnNotes("copy", "split")
+        try sync(db, on: 14, [row])
+        #expect(try ids(db) == ["sfin:A:T"])
+        let kept = try #require(try db.txn("sfin:A:T"))
+        #expect(try kept.categoryID == db.categoryID("Dining") && kept.categorySource == .user)
+        #expect(kept.notes == "split")
+
+        // With a category on both, the hold keeps its own until its row comes.
+        db = try Database.inMemory()
+        try sync(db, on: 10, [held])
+        try fileCopy(db, "copy", 14, "HOTEL", -8000)
+        for id in ["sfin:A:P", "copy"] { try choose(db, id) }
+        try sync(db, on: 14, [row])
+        #expect(try ids(db) == ["sfin:A:P", "sfin:A:T"])
+    }
+
+    /// As when a tip is added: the same check for a changed amount.
+    @Test func copyAndHoldOfAChangedAmountKeepTheirCategories() throws {
+        for (note, left) in [(true, ["sfin:A:T"]), (false, ["sfin:A:P", "sfin:A:T"])] {
+            let db = try Database.inMemory()
+            try sync(db, on: 10, [bankRow("P", 10, "-50.00", "BISTRO", held: true)])
+            try choose(db, "sfin:A:P")
+            try fileCopy(db, "copy", 12, "BISTRO", -6000)
+            if note { try db.setTxnNotes("copy", "split") } else { try choose(db, "copy") }
+            try sync(db, on: 12, [bankRow("T", 12, "-60.00", "BISTRO")])
+            #expect(try ids(db) == left)
+            #expect(try db.txn("sfin:A:T")?.categorySource == .user)
+        }
+    }
+
+    /// The import skips a row like a hold only when it is within two days of it.
+    @Test func statementImportedWhileAnUndatedHoldWasListedIsNotKeptTwice() throws {
+        let db = try Database.inMemory()
+        for d in 10...14 {
+            try sync(db, on: d, [#"{"id": "H", "posted": 0, "amount": "-33.74", "description": "KROGER", "pending": true}"#])
+        }
+        try fileCopy(db, "csv1", 14, "KROGER", -3374)
+        try sync(db, on: 15, [bankRow("H", 14, "-33.74", "KROGER")])
+        #expect(try ids(db) == ["sfin:A:H"])
+    }
+
+    @Test func statementWithThePostedDayOrAmountOfAHoldIsNotKeptTwice() throws {
+        // Amount and name of the hold of the 10th, then day, amount and name it posts with.
+        for (held, auth, day, amount, name, cents) in [
+            ("-33.74", "KROGER", 13, "-33.74", "KROGER", -3374),
+            ("-40.00", "LUIGIS", 11, "-48.00", "LUIGIS", -4800),
+            ("-33.74", "POS AUTH 0099", 11, "-33.74", "KROGER", -3374),
+        ] {
+            let db = try Database.inMemory()
+            try sync(db, on: 10, [bankRow("H", 10, held, auth, held: true)])
+            try fileCopy(db, "csv1", day, name, Cents(cents))
+            try sync(db, on: day, [bankRow("H", day, amount, name)])
+            #expect(try ids(db) == ["sfin:A:H"], "\(auth) \(held), then \(name) \(amount)")
+        }
+    }
+
+    @Test func listThatIsMissingDoesNotCloseTheWindow() throws {
+        func account(_ id: String, _ list: String) -> String {
+            #"{"id": "\#(id)", "name": "Card", "org": {"name": "Bank", "domain": "bank.example"}, "balance": "-10.00", "transactions": \#(list)}"#
+        }
+        let db = try Database.inMemory()
+        func sync20(_ accounts: String...) throws -> Day {
+            let set = try JSONDecoder().decode(
+                AccountSet.self, from: Data(#"{"accounts": [\#(accounts.joined(separator: ", "))]}"#.utf8))
+            try Sync.apply(db, set, windowStart: november(1), today: november(20), calendar: utc)
+            return try Sync.windowStart(db, today: november(20), calendar: utc)
+        }
+        try sync(db, on: 1, [])
+        try db.run("UPDATE items SET last_sync = '2026-11-01T12:00:00Z'")
+        // Days 1 to 20 were never sent.
+        #expect(try sync20(account("A", "null")) <= november(1))
+        // Nor does another account of the bank close it, in either order.
+        #expect(try sync20(account("A", "null"), account("B", "[]")) <= november(1))
+        #expect(try sync20(account("B", "[]"), account("A", "null")) <= november(1))
+        #expect(try sync20(account("A", "[]"), account("B", "[]")) > november(1))
+    }
+
+    @Test func choiceOnAnUndatedHoldGoesToTheRowThatReplacedIt() throws {
+        let db = try Database.inMemory()
+        let undated = #"{"id": "H", "posted": 0, "amount": "-4.50", "description": "BLUE BOTTLE", "pending": true}"#
+        let other = bankRow("T0", 18, "-4.50", "BLUE BOTTLE")
+        try sync(db, on: 17, [undated])
+        try choose(db, "sfin:A:H")
+        for d in 18...20 { try sync(db, on: d, [undated, other]) }
+        try sync(db, on: 21, [other, bankRow("T", 21, "-4.50", "BLUE BOTTLE")])
+        let kept = try #require(try db.txn("sfin:A:T"))
+        #expect(try kept.categoryID == db.categoryID("Dining") && kept.categorySource == .user)
+        #expect(try db.txn("sfin:A:T0")?.categorySource != .user)
+    }
+
+    @Test func rowWithAFileCopyDoesNotTakeAnotherShopsCategory() throws {
+        let db = try Database.inMemory()
+        try sync(db, on: 10, [bankRow("P", 10, "-40.00", "SHELL OIL", held: true)])
+        try choose(db, "sfin:A:P")
+        try fileCopy(db, "copy", 14, "KROGER", -4000)
+        try sync(db, on: 14, [bankRow("T", 14, "-40.00", "KROGER")])
+        #expect(try ids(db) == ["sfin:A:P", "sfin:A:T"])
+        #expect(try db.txn("sfin:A:T")?.categorySource != .user)
+    }
+
+    @Test func categoryOfTheCopyAndNoteOfTheHoldAreBothKept() throws {
+        let db = try Database.inMemory()
+        try sync(db, on: 14, [])
+        try fileCopy(db, "copy", 15, "TRADER JOES", -5421)
+        try choose(db, "copy")
+        try sync(db, on: 15, [bankRow("T", 15, "-54.21", "TRADER JOES", held: true)])
+        try db.setTxnNotes("sfin:A:T", "split")
+        try sync(db, on: 16, [bankRow("T", 16, "-54.21", "TRADER JOES")])
+        #expect(try ids(db) == ["sfin:A:T"])
+        let kept = try #require(try db.txn("sfin:A:T"))
+        #expect(try kept.categoryID == db.categoryID("Dining") && kept.categorySource == .user)
+        #expect(kept.notes == "split")
+    }
+
+    @Test func accountWithoutATransactionListKeepsItsHolds() throws {
+        let db = try Database.inMemory()
+        try sync(db, on: 10, [bankRow("P", 1, "-300.00", "HOTEL", held: true)])
+        let unknown = try JSONDecoder().decode(AccountSet.self, from: Data("""
+            {"accounts": [{"id": "A", "name": "Card", "org": {"name": "Bank", "domain": "bank.example"},
+              "balance": "-10.00", "transactions": null}]}
+            """.utf8))
+        try Sync.apply(db, unknown, windowStart: november(1), today: november(11), calendar: utc)
+        #expect(try ids(db) == ["sfin:A:P"])
+        try sync(db, on: 11, [])
+        #expect(try ids(db).isEmpty)
+    }
+
+    @Test func categoryMovedFromAHoldKeepsTheTimeItWasPicked() throws {
+        let db = try Database.inMemory()
+        var state = CategorySync.State()
+        func share(at time: Double) throws -> [String: CategorySync.Entry] {
+            _ = try CategorySync.reconcile(db, state: &state, remote: [], device: "A",
+                                           now: Date(timeIntervalSince1970: time))
+            return state.entries
+        }
+        try sync(db, on: 10, [bankRow("P", 10, "-80.00", "HOTEL", held: true)])
+        try choose(db, "sfin:A:P")
+        #expect(try share(at: 1000)["txn:sfin:A:P"]?.time == 1000)
+        try sync(db, on: 12, [bankRow("T", 12, "-80.00", "HOTEL")])
+        #expect(try share(at: 2000)["txn:sfin:A:T"]?.time == 1000)
+    }
+}
+
+/// Fixes from the review of the desktop app's window, for what both apps show.
+@Suite struct ReviewedWindowTests {
+    /// The number of rows offered is the number the rule changes.
+    @Test func learnedPatternIsTheOneTheRuleGoesBy() throws {
+        for (picked, other, pattern) in [
+            ("BLUE HERON CAFE LA CA", "BLUE HERON CAFE SEATTLE WA", "BLUE HERON CAFE"),
+            ("ZORB OIL 5744 MO KS", "ZORB OIL 1111 DENVER CO", "ZORB OIL"),
+        ] {
+            let db = try Database.inMemory()
+            try db.upsertAccount(Account(id: "a", institution: "Bank", name: "Card", kind: "checking", balanceCents: 0))
+            for (id, name) in [("picked", picked), ("same", picked), ("other", other)] {
+                try db.upsertTxn(Txn(id: id, accountID: "a", date: november(10), name: name, amountCents: -500,
+                                     source: "simplefin"))
+            }
+            let pets = try #require(try db.categoryID("Pets"))
+            try db.setTxnCategory("picked", pets, source: .user)
+            let learned = learnPattern(try #require(try db.txn("picked")))
+            #expect(learned == pattern)
+            #expect(try Categorizer.addContainsRule(db, pattern: learned, categoryID: pets) == 2)
+        }
+    }
+
+    @Test func transferInATransferCategoryDoesNotCount() throws {
+        let db = try Database.inMemory()
+        let transfers = try #require(try db.categoryID("Transfers"))
+        let dining = try #require(try db.categoryID("Dining"))
+        func ledger(_ category: Int64?, _ source: CategorySource, matched: Bool, _ cents: Cents) throws -> (Bool, Cashflow) {
+            let t = Txn(id: "t", accountID: "a", date: november(10), name: "ZORB", amountCents: cents,
+                        categoryID: category, categorySource: source, isTransfer: matched, source: "simplefin")
+            let ledger = Ledger(accounts: [Account(id: "a", institution: "Bank", name: "Card", kind: "checking", balanceCents: 0)], txns: [t], categories: try db.categories())
+            return (ledger.counts(t), ledger.cashflow(from: november(1), to: november(30)))
+        }
+        for cents: Cents in [-500, 500] {
+            for source in [CategorySource.user, .rule, .default] {
+                for matched in [true, false] {
+                    let (counts, sum) = try ledger(transfers, source, matched: matched, cents)
+                    #expect(!counts && sum == Cashflow())
+                }
+            }
+            for (category, source) in [(dining, CategorySource.user), (dining, .rule)] {
+                #expect(try ledger(category, source, matched: true, cents) == (true, Cashflow(spending: -cents)))
+            }
+            #expect(try ledger(nil, .none, matched: true, cents) == (false, Cashflow()))
+            #expect(try ledger(nil, .none, matched: false, cents).0)
+        }
+    }
+
+    /// The Mac app opens the desktop app's own file.
+    @Test func uncategorizedPickedInAnOlderDesktopVersionGoesBackToAutomatic() throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).db").path
+        defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + end) } }
+        do {
+            let db = try Database(path: path)
+            try db.upsertAccount(Account(id: "a", institution: "Bank", name: "Card", kind: "checking", balanceCents: 0))
+            for id in ["cleared", "picked"] {
+                try db.upsertTxn(Txn(id: id, accountID: "a", date: november(10), name: "TRADER JOES", amountCents: -500,
+                                     source: "simplefin"))
+            }
+            try db.setTxnCategory("cleared", nil, source: .user)
+            try db.setTxnCategory("picked", try db.categoryID("Dining"), source: .user)
+        }
+        let db = try Database(path: path)
+        let cleared = try #require(try db.txn("cleared"))
+        #expect(try cleared.categorySource == .default && cleared.categoryID == db.categoryID("Groceries"))
+        let picked = try #require(try db.txn("picked"))
+        #expect(try picked.categorySource == .user && picked.categoryID == db.categoryID("Dining"))
+    }
+
+    @Test func erasedDataIsNotReadableInTheFiles() throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).db").path
+        let files = ["", "-wal", "-shm"].map { path + $0 }
+        defer { files.forEach { try? FileManager.default.removeItem(atPath: $0) } }
+        func readable() throws -> Bool {
+            try files.contains { file in
+                guard FileManager.default.fileExists(atPath: file) else { return false }
+                return try Data(contentsOf: URL(filePath: file)).range(of: Data("ZORBMART".utf8)) != nil
+            }
+        }
+        func fill(_ db: Database) throws {
+            try db.upsertAccount(Account(id: "a", institution: "ZORBMART Bank", name: "Card", kind: "checking", balanceCents: 0))
+            for i in 0..<500 {
+                try db.upsertTxn(Txn(id: "t\(i)", accountID: "a", date: november(10), name: "ZORBMART \(i)", amountCents: -500,
+                                     source: "simplefin"))
+            }
+        }
+        let db = try Database(path: path)
+        // On in some builds of SQLite, which then clear deleted rows themselves.
+        try db.execute("PRAGMA secure_delete = OFF")
+        try fill(db)
+        #expect(try readable())
+        try db.eraseAll()
+        #expect(try !readable())
+
+        // The desktop app can have the file open too.
+        let other = try Database(path: path)
+        try fill(db)
+        #expect(try other.allTxns().count == 500)
+        try db.eraseAll()
+        #expect(try !readable())
+
+        // While it reads or writes, only the rows go.
+        for begin in ["BEGIN; SELECT * FROM transactions", "BEGIN"] {
+            try fill(db)
+            try other.execute(begin)
+            #expect(try other.allTxns().count == 500)
+            try db.eraseAll()
+            #expect(try db.allTxns().isEmpty)
+            try other.execute("COMMIT")
+        }
+        try fill(db)
+        #expect(try db.allTxns().count == 500 && db.categoryID("Dining") != nil)
+        try db.eraseAll()
+        #expect(try !readable())
+    }
+
+    /// One transaction or one deleted category doesn't need all the others looked at.
+    @Test func recategorizingAFewLeavesTheOthers() throws {
+        let db = try Database.inMemory()
+        try db.upsertAccount(Account(id: "a", institution: "Bank", name: "Card", kind: "checking", balanceCents: 0))
+        for id in ["one", "two"] {
+            try db.upsertTxn(Txn(id: id, accountID: "a", date: november(10), name: "TRADER JOES", amountCents: -500,
+                                 source: "simplefin"))
+        }
+        #expect(try Categorizer.apply(db) { $0.id == "one" } == 1)
+        #expect(try db.txn("one")?.categoryID == db.categoryID("Groceries"))
+        #expect(try db.txn("two")?.categoryID == nil)
+    }
+
+    @Test func changeThatRoundsToNothingIsLeftOut() {
+        #expect(changeLabel(from: 500, to: 500) == nil)
+        #expect(changeLabel(from: 100000, to: 99951) == nil)
+        #expect(changeLabel(from: 100000, to: 100049) == nil)
+        #expect(changeLabel(from: -100000, to: -99951) == nil)
+        #expect(changeLabel(from: 100000, to: 99950)?.contains("0.1") == true)
+        #expect(changeLabel(from: 10000000, to: 9999500) == "-$5")
+        #expect(changeLabel(from: 10000000, to: 10000500) == "+$5")
+        #expect(changeLabel(from: 100000, to: 103200)?.contains("3.2") == true)
+        #expect(changeLabel(from: -100000, to: -96800) == "+$32")
+        #expect(changeLabel(from: 0, to: 3200) == "+$32")
     }
 }

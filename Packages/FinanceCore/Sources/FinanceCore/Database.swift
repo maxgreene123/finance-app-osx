@@ -156,6 +156,12 @@ public final class Database {
             sqlite3_close(handle)
             throw DatabaseError(message: "opening \(path): \(msg)")
         }
+        // The desktop app can have the same file open: wait for its write instead of failing.
+        sqlite3_busy_timeout(handle, 5000)
+        // On a Mac, other accounts could read a new file. The desktop app does the same.
+        if path != ":memory:" {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        }
         try execute("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
         try migrate()
     }
@@ -248,20 +254,50 @@ public final class Database {
         }
         let count = try query("SELECT COUNT(*) FROM categories") { $0.int(0) }.first ?? 0
         if count == 0 {
-            for (name, kind) in defaultCategories {
-                try run("INSERT INTO categories (name, kind) VALUES (?, ?)", name, kind.rawValue)
+            // All or none: a partial list would never be completed.
+            try transaction {
+                for (name, kind) in defaultCategories {
+                    try run("INSERT OR IGNORE INTO categories (name, kind) VALUES (?, ?)", name, kind.rawValue)
+                }
             }
         }
+        try releaseClearedChoices()
     }
 
-    /// Deletes every account, transaction, rule, and bank connection.
+    /// Older desktop versions kept "Uncategorized" picked by hand, which blocked the rules on
+    /// that computer only: the other devices never saw that choice. Such rows go back to
+    /// automatic, so every device shows the same. Looks before writing, since every open runs
+    /// this and a write would wait for a running sync.
+    private func releaseClearedChoices() throws {
+        let cleared = "category_id IS NULL AND category_source = 'user'"
+        if try query("SELECT 1 FROM transactions WHERE \(cleared) LIMIT 1", map: { _ in true }).isEmpty { return }
+        try run("UPDATE transactions SET category_source = 'none' WHERE \(cleared)")
+        try Categorizer.applyAll(self)
+    }
+
+    /// Deletes every account, transaction, rule, bank connection, and category made here.
     public func eraseAll() throws {
         try transaction {
             try execute("""
                 DELETE FROM transactions; DELETE FROM balance_history; DELETE FROM accounts;
                 DELETE FROM items; DELETE FROM rules; DELETE FROM meta;
                 """)
+            // Left behind, they would go out as new ones when sync between devices is set up again.
+            for c in try categories() where !c.isBuiltIn {
+                try run("DELETE FROM categories WHERE id = ?", c.id)
+            }
         }
+        wipeDeleted()
+    }
+
+    /// Deleted rows stay readable in free pages and in the write-ahead log. Rewrites the file
+    /// without them and empties the log. Another connection can be in the way; the rows are
+    /// gone all the same, so that is no error, and the app waits only a moment for it.
+    private func wipeDeleted() {
+        sqlite3_busy_timeout(handle, 1000)
+        defer { sqlite3_busy_timeout(handle, 5000) }
+        try? execute("VACUUM")
+        try? execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     // MARK: meta
@@ -291,8 +327,83 @@ public final class Database {
     @discardableResult
     public func addCategory(_ name: String, kind: CategoryKind) throws -> Int64 {
         try run("INSERT INTO categories (name, kind) VALUES (?, ?)",
-                name.trimmingCharacters(in: .whitespaces), kind.rawValue)
+                name.trimmingCharacters(in: .whitespacesAndNewlines), kind.rawValue)
         return lastInsertID
+    }
+
+    /// The category with this id, unless it is gone or built in.
+    private func customCategory(_ id: Int64, change: String) throws -> Category {
+        guard let category = try categories().first(where: { $0.id == id }) else {
+            throw DatabaseError(message: "This category is already gone.")
+        }
+        if category.isBuiltIn {
+            throw DatabaseError(message: "“\(category.name)” is a built-in category and can't be \(change).")
+        }
+        return category
+    }
+
+    /// Renames a category made here. Its icon follows, since icons go by name.
+    public func renameCategory(_ id: Int64, to newName: String) throws {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { throw DatabaseError(message: "Enter a category name first.") }
+        try transaction {
+            let old = try customCategory(id, change: "renamed")
+            if let taken = try categories().first(where: { $0.id != id && $0.name.lowercased() == name.lowercased() }) {
+                throw DatabaseError(message: "There is already a category named “\(taken.name)”.")
+            }
+            try rememberKind(old.name)
+            try run("UPDATE categories SET name = ? WHERE id = ?", name, id)
+            var icons = try categoryIcons()
+            if let symbol = icons.removeValue(forKey: old.name) {
+                icons[name] = symbol
+                try setCategoryIcons(icons)
+            }
+        }
+    }
+
+    /// Deletes a category made here with its rules and icon, then categorizes its transactions
+    /// again. The other devices follow, since category sync sees each of these go. One keeps
+    /// the category if a choice made there still uses it, and it comes back here with that
+    /// transaction.
+    public func deleteCategory(_ id: Int64) throws {
+        try transaction {
+            let old = try customCategory(id, change: "deleted")
+            try run("DELETE FROM rules WHERE category_id = ?", id)
+            try run("""
+                UPDATE transactions SET category_id = NULL, category_source = 'none', pending_txn_id = NULL
+                WHERE category_id = ?
+                """, id)
+            var icons = try categoryIcons()
+            if icons.removeValue(forKey: old.name) != nil { try setCategoryIcons(icons) }
+            try rememberKind(old.name)
+            try run("DELETE FROM categories WHERE id = ?", id)
+        }
+        // The rules that are gone only applied to its own transactions.
+        try Categorizer.apply(self) { $0.categoryID == nil }
+    }
+
+    /// Name → kind of custom categories that were deleted or renamed. Kept as JSON in `meta`.
+    private func deletedKinds() throws -> [String: String] {
+        guard let raw = try meta("deleted_kinds") else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8))) ?? [:]
+    }
+
+    /// Call before deleting or renaming a category. Another device can still pick it, and only
+    /// its name comes with that choice; as another kind, the totals here would differ from there.
+    func rememberKind(_ name: String) throws {
+        guard let category = try categories().first(where: { $0.name == name }) else { return }
+        var kinds = try deletedKinds()
+        kinds[name] = category.kind.rawValue
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        try setMeta("deleted_kinds", String(decoding: try encoder.encode(kinds), as: UTF8.self))
+    }
+
+    /// The kind for a category another device uses that isn't here: a renamed built-in or a
+    /// deleted one keeps its own.
+    func missingKind(_ name: String) throws -> CategoryKind {
+        if let builtIn = defaultCategories.first(where: { $0.0 == name }) { return builtIn.1 }
+        return try deletedKinds()[name].map(CategoryKind.parse) ?? .expense
     }
 
     /// Icons picked for categories, by category name. Kept as JSON in `meta`, so the
@@ -421,8 +532,27 @@ public final class Database {
     }
 
     public func setTxnCategory(_ id: String, _ category: Int64?, source: CategorySource) throws {
-        try run("UPDATE transactions SET category_id = ?, category_source = ? WHERE id = ?",
+        try run("UPDATE transactions SET category_id = ?, category_source = ?, pending_txn_id = NULL WHERE id = ?",
                 category, source.rawValue, id)
+    }
+
+    /// Gives `newID` the category picked by hand for `old`, the hold it replaces.
+    /// `pending_txn_id` remembers that hold until another category is set, so syncing between
+    /// devices can tell that the choice wasn't made now.
+    func moveTxnCategory(_ old: Txn, to newID: String) throws {
+        try setTxnCategory(newID, old.categoryID, source: old.categorySource)
+        try run("UPDATE transactions SET pending_txn_id = ? WHERE id = ?", old.id, newID)
+    }
+
+    /// The transaction whose category moved to `id`, unless another was set since.
+    func movedFrom(_ id: String) throws -> String? {
+        try query("SELECT pending_txn_id FROM transactions WHERE id = ?", id) { $0.optText(0) }.first ?? nil
+    }
+
+    /// Whether transaction `a` was stored before `b`.
+    func addedBefore(_ a: String, _ b: String) throws -> Bool {
+        try !query("SELECT 1 FROM transactions a, transactions b WHERE a.id = ? AND b.id = ? AND a.rowid < b.rowid",
+                   a, b) { _ in true }.isEmpty
     }
 
     public func setTxnTransfer(_ id: String, _ isTransfer: Bool) throws {

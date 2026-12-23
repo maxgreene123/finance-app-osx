@@ -15,8 +15,8 @@ struct ActivityView: View {
     var body: some View {
         let rows: [Txn] = switch filter {
         case .all: store.txns
-        case .spending: store.txns.filter { $0.amountCents < 0 && !$0.isUncountedTransfer }
-        case .income: store.txns.filter { $0.amountCents > 0 && !$0.isUncountedTransfer }
+        case .spending: store.txns.filter { $0.amountCents < 0 && store.ledger.counts($0) }
+        case .income: store.txns.filter { $0.amountCents > 0 && store.ledger.counts($0) }
         case .uncategorized: store.txns.filter { $0.categoryID == nil }
         }
         NavigationStack {
@@ -33,24 +33,33 @@ private struct FilterChips: View {
     @Binding var selection: ActivityView.Filter
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(ActivityView.Filter.allCases) { f in
-                        Button(f.rawValue) {
-                            withAnimation(.snappy) { selection = f }
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(ActivityView.Filter.allCases) { f in
+                            Button(f.rawValue) {
+                                withAnimation(.snappy) {
+                                    selection = f
+                                    // It can be cut off at the edge. Centering stops at the ends of the
+                                    // row; the others move only if they are cut off.
+                                    scroll.scrollTo(f, anchor: f == .all || f == .uncategorized ? .center : nil)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(selection == f ? .white : .primary)
+                            .glassEffect(selection == f ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
+                                         in: .capsule)
+                            .accessibilityAddTraits(selection == f ? .isSelected : [])
+                            .id(f)
                         }
-                        .buttonStyle(.plain)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(selection == f ? .white : .primary)
-                        .glassEffect(selection == f ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
-                                     in: .capsule)
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 4)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 4)
             }
         }
         .listRowInsets(EdgeInsets())
@@ -61,16 +70,18 @@ private struct FilterChips: View {
 
 struct SearchView: View {
     @Environment(Store.self) private var store
+    /// Changes with each Find command.
+    var findRequests = 0
     @State private var query = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
-        let q = query.trimmingCharacters(in: .whitespaces)
+        let q = straightQuotes(query.trimmingCharacters(in: .whitespaces))
+        let hasQuote = q.contains("'")
         let rows = q.isEmpty ? [] : store.txns.filter { t in
-            store.name(t).localizedCaseInsensitiveContains(q)
-                || t.name.localizedCaseInsensitiveContains(q)
-                || (store.category(t.categoryID)?.name.localizedCaseInsensitiveContains(q) ?? false)
-                || (t.notes?.localizedCaseInsensitiveContains(q) ?? false)
-                || formatMoney(t.amountCents).contains(q)
+            [store.name(t), t.name, store.category(t.categoryID)?.name, t.notes]
+                .contains { $0.map { (hasQuote ? straightQuotes($0) : $0).localizedCaseInsensitiveContains(q) } ?? false }
+                || amountMatches(t.amountCents, q)
         }
         NavigationStack {
             Group {
@@ -84,6 +95,13 @@ struct SearchView: View {
             .navigationTitle("Search")
         }
         .searchable(text: $query, prompt: "Merchants, categories, amounts")
+        .searchFocused($searching)
+        .onChange(of: findRequests, initial: true) { if findRequests > 0 { searching = true } }
+    }
+
+    /// iPhone types ’ in a search for a name the bank writes with '.
+    private func straightQuotes(_ s: String) -> String {
+        s.replacingOccurrences(of: "’", with: "'")
     }
 }
 
@@ -109,14 +127,17 @@ struct TransactionList<Header: View>: View {
                     ForEach(pending) { row($0) }
                 } header: {
                     HStack {
-                        Label("Pending", systemImage: "clock")
-                        Spacer()
-                        Text(formatMoney(pending.reduce(0) { $0 + $1.amountCents })).monospacedDigit()
+                        TitleAndAmount {
+                            Label("Pending", systemImage: "clock")
+                        } amount: {
+                            Text(formatMoney(pending.reduce(0) { $0 + $1.amountCents })).monospacedDigit()
+                        }
                     }
+                    .lineLimit(1)
                 }
             }
             ForEach(days, id: \.key) { day, rows in
-                Section(day.relativeTitle) {
+                Section(day.relativeTitle(today: store.today)) {
                     ForEach(rows) { row($0) }
                 }
             }
@@ -141,6 +162,7 @@ extension TransactionList where Header == EmptyView {
 
 struct TransactionRow: View {
     @Environment(Store.self) private var store
+    @Environment(\.dynamicTypeSize) private var textSize
     let txn: Txn
 
     var body: some View {
@@ -151,27 +173,30 @@ struct TransactionRow: View {
             } else {
                 CategoryIcon(name: category?.name)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(store.name(txn))
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                Text(txn.pending ? "Pending" : category?.name ?? "Uncategorized")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 4) {
-                    if txn.notes != nil {
-                        Image(systemName: "note.text").font(.caption).foregroundStyle(.secondary)
-                    }
-                    AmountText(txn: txn)
+            TitleAndAmount(minGap: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.name(txn))
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                    Text(txn.pending ? "Pending" : category?.name ?? "Uncategorized")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Text(store.account(txn.accountID)?.name ?? "")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            } amount: {
+                VStack(alignment: textSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
+                    HStack(spacing: 4) {
+                        if txn.notes != nil {
+                            Image(systemName: "note.text").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityLabel("Has a note")
+                        }
+                        AmountText(txn: txn)
+                    }
+                    Text(store.account(txn.accountID)?.name ?? "")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .opacity(txn.pending ? 0.7 : 1)

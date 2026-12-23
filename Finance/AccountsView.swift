@@ -62,7 +62,7 @@ struct NetWorthCard: View {
     @State private var range: ChartRange = .ytd
 
     var body: some View {
-        let today = Day.today()
+        let today = store.today
         let ledger = scopedLedger
         let history = accountIDs.map { ids in store.history.filter { ids.contains($0.accountID) } } ?? store.history
         let raw = ledger.netWorthSeries(history: history, from: range.start(today: today), today: today)
@@ -98,22 +98,23 @@ private struct NetWorthChart: View {
     let first: Cents
     let current: Cents
     @State private var selectedDate: Date?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let headline = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         let selected = selectedDate.flatMap { date in
             let d = Day(date)
             return series.min { abs($0.day - d) < abs($1.day - d) }
         }
         let shown = selected?.cents ?? current
-        // Percent only makes sense for positive balances; debts show the dollar change.
-        let change: String? = first > 0 && current >= 0
-            ? (Double(current - first) / Double(first)).formatted(.percent.precision(.fractionLength(1)))
-            : current == first ? nil : (current > first ? "+" : "") + formatMoneyShort(current - first)
+        let change = changeLabel(from: first, to: current)
         let up = current >= first
         let tint: Color = up ? .green : .red
 
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            headline {
                 Text(formatMoney(shown))
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
@@ -124,6 +125,8 @@ private struct NetWorthChart: View {
                     Label(change,
                           systemImage: up ? "arrow.up.right" : "arrow.down.right")
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                         .foregroundStyle(tint)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -194,6 +197,8 @@ struct RangePicker: View {
                 } label: {
                     Text(r.rawValue)
                         .font(.subheadline.weight(selection == r ? .bold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
                         .foregroundStyle(selection == r ? .primary : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -205,6 +210,7 @@ struct RangePicker: View {
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == r ? .isSelected : [])
             }
         }
         .sensoryFeedback(.selection, trigger: selection)
@@ -227,19 +233,26 @@ private struct AccountGroupCard: View {
                     Image(systemName: "chevron.down")
                         .font(.footnote.weight(.bold))
                         .rotationEffect(.degrees(expanded ? 0 : -90))
-                    Text(title).font(.headline)
-                    Spacer()
-                    if showTotal {
-                        Text(formatMoney(total))
-                            .font(.headline)
-                            .monospacedDigit()
-                            .foregroundStyle(total < 0 ? .red : .green)
+                        .accessibilityHidden(true)
+                    TitleAndAmount {
+                        Text(title).font(.headline)
+                    } amount: {
+                        if showTotal {
+                            Text(formatMoney(total))
+                                .font(.headline)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .foregroundStyle(total < 0 ? .red : .green)
+                                .layoutPriority(1)
+                        }
                     }
                 }
                 .padding(16)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
                 ForEach(Array(accounts.sorted { $0.name < $1.name }.enumerated()), id: \.element.id) { i, a in
                     Divider().padding(.leading, i == 0 ? 16 : 64)
@@ -258,22 +271,26 @@ struct AccountRow: View {
     var body: some View {
         HStack(spacing: 12) {
             IconTile(symbol: account.group.symbol, color: account.group.color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(account.name).lineLimit(2)
-                // The mask stays visible; a long bank name truncates instead.
-                HStack(spacing: 4) {
-                    Text(shortInstitution(account.institution)).lineLimit(1)
-                    if let mask = account.mask { Text("••\(mask)").fixedSize() }
+            TitleAndAmount(minGap: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.name).lineLimit(2)
+                    // The mask stays visible; a long bank name truncates instead.
+                    HStack(spacing: 4) {
+                        Text(shortInstitution(account.institution)).lineLimit(1)
+                        if let mask = account.mask { Text("••\(mask)").fixedSize() }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            } amount: {
+                Text(formatMoney(account.balanceCents))
+                    .monospacedDigit()
+                    .fontWeight(.semibold)
+                    .foregroundStyle(account.balanceCents < 0 ? .red : .green)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .layoutPriority(1)
             }
-            Spacer(minLength: 8)
-            Text(formatMoney(account.balanceCents))
-                .monospacedDigit()
-                .fontWeight(.semibold)
-                .foregroundStyle(account.balanceCents < 0 ? .red : .green)
-                .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

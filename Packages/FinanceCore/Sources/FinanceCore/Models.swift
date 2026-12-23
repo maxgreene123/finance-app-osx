@@ -30,6 +30,9 @@ public struct Category: Identifiable, Hashable, Sendable {
         self.name = name
         self.kind = kind
     }
+
+    /// The built-in rules find these by name, so they can't be renamed or deleted.
+    public var isBuiltIn: Bool { defaultCategories.contains { $0.0 == name } }
 }
 
 /// One bank connection on the SimpleFIN Bridge.
@@ -201,6 +204,17 @@ public struct Rule: Identifiable, Hashable, Sendable {
 
 // MARK: - Calendar day
 
+private extension Calendar {
+    /// Dates are stored in the Gregorian calendar. A device set to another one, such as the
+    /// Buddhist calendar, would write years like 2569.
+    var gregorian: Calendar {
+        if identifier == .gregorian { return self }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+}
+
 /// A calendar date with no time zone, stored as "YYYY-MM-DD" (sorts as text).
 public struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
     /// Days since 1970-01-01.
@@ -229,7 +243,7 @@ public struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
 
     /// The local calendar day of a moment.
     public init(_ date: Date, calendar: Calendar = .current) {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        let c = calendar.gregorian.dateComponents([.year, .month, .day], from: date)
         self.init(year: c.year!, month: c.month!, day: c.day!)!
     }
 
@@ -257,7 +271,7 @@ public struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
     /// Midnight of this day in the given calendar's time zone.
     public func date(calendar: Calendar = .current) -> Date {
         let c = components
-        return calendar.date(from: DateComponents(year: c.year, month: c.month, day: c.day))!
+        return calendar.gregorian.date(from: DateComponents(year: c.year, month: c.month, day: c.day))!
     }
 
     public var firstOfMonth: Day {
@@ -297,6 +311,8 @@ public struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
 
 // MARK: - Timestamps
 
+// The bank and category syncs read times off the main thread, so one use at a time.
+private let isoLock = NSLock()
 nonisolated(unsafe) private let isoPlain = ISO8601DateFormatter()
 nonisolated(unsafe) private let isoFractional: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
@@ -305,11 +321,11 @@ nonisolated(unsafe) private let isoFractional: ISO8601DateFormatter = {
 }()
 
 /// RFC 3339, as the desktop app writes `last_sync` and `updated_at`.
-public func timestamp(_ date: Date = Date()) -> String { isoPlain.string(from: date) }
+public func timestamp(_ date: Date = Date()) -> String { isoLock.withLock { isoPlain.string(from: date) } }
 
 /// Accepts RFC 3339 with or without fractional seconds.
 public func parseTimestamp(_ s: String) -> Date? {
-    isoPlain.date(from: s) ?? isoFractional.date(from: s)
+    isoLock.withLock { isoPlain.date(from: s) ?? isoFractional.date(from: s) }
 }
 
 // MARK: - Money
@@ -336,6 +352,18 @@ private func groupThousands(_ n: UInt64) -> String {
         out.append(ch)
     }
     return out
+}
+
+/// Whether a search is for this amount or a part of it: "42.17", "1234.56", "$1,234". A "$" or
+/// "-" counts only where the amount has it, so "$42" doesn't find $142.00.
+public func amountMatches(_ c: Cents, _ search: String) -> Bool {
+    guard search.contains(where: { $0.isASCII && $0.isNumber }),
+          search.allSatisfy({ ($0.isASCII && $0.isNumber) || "$,.-".contains($0) }) else { return false }
+    var amount = formatMoney(c)
+    for optional in [",", "$"] where !search.contains(optional) {
+        amount = amount.replacingOccurrences(of: optional, with: "")
+    }
+    return amount.contains(search)
 }
 
 /// Parses "-12.34", "1,234.5", "$12", "(12.34)" (negative), "12.34-" (negative).

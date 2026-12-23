@@ -18,7 +18,11 @@ public enum Transfers {
     @discardableResult
     public static func detect(_ db: Database) throws -> Int {
         let kinds = Dictionary(try db.accounts().map { ($0.id, $0.kind) }, uniquingKeysWith: { a, _ in a })
-        let txns = try db.allTxns()
+        // Oldest first, then in the order they were stored, as in the desktop app: equally
+        // good pairs below go to the first row, so the order decides which rows pair.
+        let byID = Dictionary(try db.allTxns().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let txns = try db.query("SELECT id FROM transactions ORDER BY date, rowid") { $0.text(0) }
+            .compactMap { byID[$0] }
         func liability(_ t: Txn) -> Bool { kinds[t.accountID].map(isLiabilityType) ?? false }
         func loan(_ t: Txn) -> Bool { kinds[t.accountID] == "loan" }
         var payments: [Int: Bool] = [:]

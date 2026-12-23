@@ -37,7 +37,17 @@ enum Keychain {
     static func exists(_ key: String) -> Bool {
         var query = base(key)
         query[kSecReturnAttributes as String] = true
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        // A locked Keychain still has the item.
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    /// Throws if `key` can't be saved. For use before a step that can't be repeated.
+    /// Tries with an item of its own: macOS may prompt before it reads one that is already there.
+    static func checkWritable(_ key: String) throws {
+        let probe = key + "_check"
+        try set(probe, "check")
+        try delete(probe)
     }
 
     static func set(_ key: String, _ value: String) throws {

@@ -11,6 +11,7 @@ private final class FakeNextcloud: Sendable {
 
     private struct State {
         var polls = 0
+        var userRequests = 0
         var folders: Set<String> = ["/remote.php/dav/files/max"]
         var files: [String: Data] = [:]
         var revoked = false
@@ -20,10 +21,13 @@ private final class FakeNextcloud: Sendable {
     private let host: String
     /// Polls answered 404 before the sign-in counts as approved.
     private let pollsBeforeApproval: Int
+    /// Requests for the user id that fail before one works.
+    private let userFailures: Int
 
-    init(host: String, pollsBeforeApproval: Int = 2) {
+    init(host: String, pollsBeforeApproval: Int = 2, userFailures: Int = 0) {
         self.host = host
         self.pollsBeforeApproval = pollsBeforeApproval
+        self.userFailures = userFailures
     }
 
     var files: [String: Data] { state.withLock { $0.files } }
@@ -58,6 +62,8 @@ private final class FakeNextcloud: Sendable {
         return state.withLock { s in
             switch (method, path) {
             case ("GET", "/ocs/v1.php/cloud/user"):
+                s.userRequests += 1
+                guard s.userRequests > userFailures else { return (503, Data()) }
                 return (200, json(["ocs": ["data": ["id": Self.userID]]]))
             case ("DELETE", "/ocs/v2.php/core/apppassword"):
                 s.revoked = true
@@ -152,6 +158,42 @@ private final class StubProtocol: URLProtocol {
         // The typed address is kept, even when the server reports another one.
         #expect(result.account == account(host))
         #expect(result.password == FakeNextcloud.appPassword)
+    }
+
+    @Test func signInRetriesTheUserID() async throws {
+        let host = "retry.test"
+        let session = StubProtocol.session(for: FakeNextcloud(host: host, userFailures: 2), host: host)
+        let flow = try await Nextcloud.startLogin(server: URL(string: "https://\(host)")!, session: session)
+        let result = try await Nextcloud.finishLogin(flow, folder: "Apps/Finance", session: session,
+                                                     interval: .milliseconds(1))
+        #expect(result.account == account(host))
+    }
+
+    @Test func userIDIsCorrectedAfterSignInCouldNotReadIt() async throws {
+        let host = "fallback.test"
+        let session = StubProtocol.session(for: FakeNextcloud(host: host, userFailures: 3), host: host)
+        let flow = try await Nextcloud.startLogin(server: URL(string: "https://\(host)")!, session: session)
+        let result = try await Nextcloud.finishLogin(flow, folder: "Apps/Finance", session: session,
+                                                     interval: .milliseconds(1))
+        #expect(result.account.userID == FakeNextcloud.loginName)
+
+        // With the login name in the path, the folder can't be made.
+        let client = Nextcloud(account: result.account, password: result.password, session: session)
+        await #expect(throws: NextcloudError.http(409)) { try await client.read(except: "mac") }
+        #expect(await client.correctedUserID() == FakeNextcloud.userID)
+
+        // An account with the right id is left alone.
+        let right = Nextcloud(account: account(host), password: result.password, session: session)
+        #expect(await right.correctedUserID() == nil)
+    }
+
+    @Test func downloadingFromAMissingFolderSaysSo() async throws {
+        let host = "missing.test"
+        let session = StubProtocol.session(for: FakeNextcloud(host: host), host: host)
+        let client = Nextcloud(account: account(host), password: FakeNextcloud.appPassword, session: session)
+        await #expect(throws: NextcloudError.missingFolder) {
+            try await client.read(except: "mac", createMissing: false)
+        }
     }
 
     @Test func devicesShareFilesThroughTheFolder() async throws {

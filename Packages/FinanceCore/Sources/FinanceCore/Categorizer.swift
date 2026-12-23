@@ -22,7 +22,8 @@ private func replaceAll(_ re: NSRegularExpression, in s: String, with template: 
 private enum Patterns {
     static let authPrefix = regex(
         #"^(?:PURCHASE|RECURRING PAYMENT|PURCHASE RETURN)(?: AUTHORIZED)? ON \d{1,2}/\d{1,2} "#)
-    static let cardSuffix = regex(#"(?: [SP]\d{6,})?(?: CARD \d{4})$"#)
+    // `\z`, because `$` also matches before a final line break, which the desktop app's doesn't.
+    static let cardSuffix = regex(#"(?: [SP]\d{6,})?(?: CARD \d{4})\z"#)
     static let processor = regex(
         #"^(?:SQ ?\*|TST ?\*|PAYPAL ?\*|PP ?\*|SP ?\*|DD ?\*|CKE ?\*|POS |DEBIT CARD PURCHASE )"#)
     static let starAny = regex(#"\*[A-Z0-9]+"#)
@@ -55,6 +56,14 @@ func sharesWord(_ a: String, _ b: String) -> Bool {
     return !words(a).isDisjoint(with: words(b))
 }
 
+private let gasPatterns = defaultRules.filter { $0.2 == "Gas" }.map { normalizeMerchant($0.0) }
+
+/// True if the built-in rules know the merchant as a gas station.
+func isGasStation(_ t: Txn) -> Bool {
+    let names = normalizeMerchant("\(t.name) \(t.merchantName ?? "")")
+    return gasPatterns.contains { containsWord(names, $0) }
+}
+
 /// True for a token with three or more digits, which `normalizeMerchant` drops.
 private func isReference(_ token: some StringProtocol) -> Bool {
     token.filter { $0.isASCII && $0.isNumber }.count >= 3
@@ -71,10 +80,11 @@ private func normalize(_ raw: String, starredWords: Bool) -> String {
     s = replaceFirst(Patterns.cardSuffix, in: s, with: "")
     s = replaceFirst(Patterns.processor, in: s, with: "")
     s = replaceAll(starredWords ? Patterns.starRef : Patterns.starAny, in: s, with: " ")
-    // Keep letters, digits, and a few joiners; everything else is a separator.
-    s = String(s.map { c in
-        (c.isASCII && (c.isLetter || c.isNumber)) || "&.+/-".contains(c) ? c : " "
-    })
+    // Keep letters, digits, and a few joiners; everything else is a separator. By scalar,
+    // as in the desktop app: an accent sent as its own character leaves its letter.
+    s = String(String.UnicodeScalarView(s.unicodeScalars.map { c in
+        ("A"..."Z").contains(c) || ("0"..."9").contains(c) || "&.+/-".unicodeScalars.contains(c) ? c : " "
+    }))
     // Drop tokens that are mostly digits (store numbers, reference ids, phone numbers).
     s = s.split(whereSeparator: { $0.isWhitespace })
         .filter { !isReference($0) }
@@ -108,8 +118,15 @@ public func displayName(_ t: Txn) -> String {
 
 /// Rule pattern for a transaction: the payee if present, else the description.
 public func learnPattern(_ t: Txn) -> String {
-    if let m = t.merchantName, !normalizeMerchant(m).isEmpty { return normalizeMerchant(m) }
-    return normalizeMerchant(t.name)
+    let merchant = t.merchantName.map(normalizeMerchant) ?? ""
+    var pattern = merchant.isEmpty ? normalizeMerchant(t.name) : merchant
+    // A rule normalizes its pattern again, which can drop another word: "CAFE LA CA" is
+    // "CAFE LA", then "CAFE". Shows the text the rule goes by.
+    while true {
+        let shorter = normalizeMerchant(pattern)
+        if shorter.isEmpty || shorter == pattern { return pattern }
+        pattern = shorter
+    }
 }
 
 public enum Sign: Sendable {
@@ -144,9 +161,9 @@ private struct CompiledRule {
 
     func matches(_ t: Txn, merchant: String, name: String) -> Bool {
         if let acc = rule.accountID, acc != t.accountID { return false }
-        let abs = t.amountCents.magnitude
-        if let m = rule.minCents, abs < m.magnitude { return false }
-        if let m = rule.maxCents, abs > m.magnitude { return false }
+        let abs = Cents(clamping: t.amountCents.magnitude)
+        if let m = rule.minCents, abs < m { return false }
+        if let m = rule.maxCents, abs > m { return false }
         func test(_ hay: String) -> Bool {
             if hay.isEmpty { return false }
             switch rule.matchType {
@@ -219,11 +236,16 @@ public struct Categorizer {
 
     /// Re-categorizes everything not set by hand. Returns how many changed.
     @discardableResult
-    public static func applyAll(_ db: Database) throws -> Int {
+    public static func applyAll(_ db: Database) throws -> Int { try apply(db) { _ in true } }
+
+    /// `applyAll` for the transactions `pick` is true for. Comparing each name with every rule
+    /// takes seconds for years of transactions, so a few are much faster than all.
+    @discardableResult
+    public static func apply(_ db: Database, where pick: (Txn) -> Bool) throws -> Int {
         return try db.transaction {
             let cat = try Categorizer(db: db)
             var changed = 0
-            for t in try db.allTxns() where t.categorySource != .user {
+            for t in try db.allTxns() where t.categorySource != .user && pick(t) {
                 let (id, source) = cat.categorize(t)
                 if id != t.categoryID || source != t.categorySource {
                     try db.setTxnCategory(t.id, id, source: source)

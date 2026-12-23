@@ -22,6 +22,8 @@ public enum Sync {
     static let pendingNamedDays = 30
     /// Set once rows imported before bank sync deduped them were checked.
     static let importCleanupKey = "import_cleanup"
+    /// JSON: the id of each hold → the last day the bank listed it.
+    static let holdsListedKey = "holds_listed"
 
     static func unixDay(_ ts: Int64, calendar: Calendar) -> Day? {
         ts > 0 ? Day(Date(timeIntervalSince1970: TimeInterval(ts)), calendar: calendar) : nil
@@ -37,13 +39,17 @@ public enum Sync {
         let brokerage = ["investments", "brokerage", "vanguard", "schwab", "robinhood", "etrade", "e*trade"]
             .contains { inst.contains($0) }
         func has(_ words: [String]) -> Bool { words.contains { n.contains($0) } }
+        // "Sapphire Checking" and "Platinum Savings" are named like cards but aren't.
+        let deposit = has(["checking", "savings"])
         if has(["brokerage", "ira", "401k", "401(k)", "roth", "invest", "hsa", "529"]) { return "investment" }
-        if has(["card", "credit", "visa", "mastercard", "amex", "platinum", "sapphire", "quicksilver",
-                "venture", "discover it", "freedom"]) { return "credit" }
-        if has(["loan", "mortgage", "auto"]) { return "loan" }
+        if has(["card", "credit", "visa", "mastercard", "amex"])
+            || !deposit && has(["platinum", "sapphire", "quicksilver", "venture", "discover it", "freedom"]) {
+            return "credit"
+        }
+        if has(["loan", "mortgage"]) || !deposit && has(["auto"]) { return "loan" }
         if brokerage { return "investment" }
         // Overdrawn, not a card.
-        if has(["checking", "savings"]) { return "depository" }
+        if deposit { return "depository" }
         return balance < 0 ? "credit" : "depository"
     }
 
@@ -63,12 +69,13 @@ public enum Sync {
         return (String(clean.reversed().drop(while: \.isWhitespace).reversed()), last)
     }
 
-    static func toTxn(account: String, _ t: STxn, today: Day, calendar: Calendar) -> Txn? {
+    /// `undated` is the day for a transaction the bank gave none.
+    static func toTxn(account: String, _ t: STxn, undated: Day, calendar: Calendar) -> Txn? {
         guard let amount = t.amount.cents else { return nil }
         let date = unixDay(t.posted, calendar: calendar)
-            ?? t.transactedAt.flatMap { unixDay($0, calendar: calendar) } ?? today
-        let payee = t.payee.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        let name = t.description.trimmingCharacters(in: .whitespaces).isEmpty
+            ?? t.transactedAt.flatMap { unixDay($0, calendar: calendar) } ?? undated
+        let payee = t.payee.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let name = t.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (payee ?? t.memo ?? "") : t.description
         return Txn(id: "\(account):\(t.id)", accountID: account, date: date, name: name, merchantName: payee,
                    amountCents: amount, pending: t.pending || t.posted == 0, source: "simplefin")
@@ -82,17 +89,17 @@ public enum Sync {
         return names(a).contains { x in other.contains { y in x.contains(y) || y.contains(x) } }
     }
 
-    /// Pairs rows of equal amount within `days`, each used once: name matches first,
-    /// then nearest date. Returns indexes into `old` and `new`. `allow` decides if a pair
-    /// with different names may match, given its indexes and days apart.
-    static func pairUp(_ old: [Txn], _ new: [Txn], days: Int,
-                       allow: (Int, Int, Int) -> Bool) -> [(old: Int, new: Int)] {
+    /// Pairs rows of equal amount, each used once: name matches first, then nearest date.
+    /// Returns indexes into `old` and `new`. `gap` gives the days between a pair, or nil if
+    /// it can't match. `allow` decides if a pair with different names may match, given its
+    /// indexes and that gap.
+    static func pairUp(_ old: [Txn], _ new: [Txn], gap: (Txn, Txn) throws -> Int?,
+                       allow: (Int, Int, Int) -> Bool) rethrows -> [(old: Int, new: Int)] {
         // (1 if the names differ, days apart, old, new)
         var pairs: [(Int, Int, Int, Int)] = []
         for (i, o) in old.enumerated() {
             for (j, n) in new.enumerated() where n.amountCents == o.amountCents {
-                let apart = abs(n.date - o.date)
-                if apart > days { continue }
+                guard let apart = try gap(o, n) else { continue }
                 let otherName = !sameMerchant(o, n)
                 if !otherName || allow(i, j, apart) { pairs.append((otherName ? 1 : 0, apart, i, j)) }
             }
@@ -109,21 +116,64 @@ public enum Sync {
         return out
     }
 
-    /// Deletes `old`, moving its user category and notes to `newID`.
-    static func replaceTxn(_ db: Database, _ old: Txn, with newID: String) throws {
-        if old.categorySource == .user {
-            try db.setTxnCategory(newID, old.categoryID, source: .user)
+    /// Days `date` lies outside `from...to`, negative before it.
+    static func daysOutside(_ date: Day, from: Day, to: Day) -> Int {
+        min(date - from, 0) + max(date - to, 0)
+    }
+
+    /// Pairs a hold with a posted row of another amount: a tip was added, or a gas pump held
+    /// a fixed amount. Only if nothing else fits either row, since the amounts no longer tell
+    /// two visits apart. Returns indexes into `holds` and `posted`. `daysAfter` gives the
+    /// days from a hold to a posted row.
+    static func pairChanged(_ holds: [Txn], _ posted: [Txn],
+                            daysAfter: (Txn, Txn) -> Int) -> [(hold: Int, posted: Int)] {
+        func fits(_ o: Txn, _ n: Txn) -> Bool {
+            let days = daysAfter(o, n)
+            let (held, amount) = (o.amountCents, n.amountCents)
+            if held == amount { return abs(days) <= pendingNamedDays }
+            // Not before the hold, but a time zone can put it a day early.
+            guard (-1...pendingMatchDays).contains(days) else { return false }
+            // Up to 35% over for a tip, 5% under for an exchange rate. Money in has no tips,
+            // and multiplying an amount beyond the limit would overflow.
+            let tip = (Cents.min / 135..<0).contains(held)
+                && amount >= held * 135 / 100 && amount <= held * 95 / 100
+            // Pumps hold whole dollars, such as $1 or $175, whatever is bought.
+            func pump() -> Bool { held < 0 && amount < 0 && held % 100 == 0 && isGasStation(o) }
+            return (tip || pump()) && sameMerchant(o, n)
         }
-        if let notes = old.notes {
-            try db.run("UPDATE transactions SET notes = ? WHERE id = ?", notes, newID)
+        var pairs: [(hold: Int, posted: Int)] = []
+        for (i, o) in holds.enumerated() {
+            for (j, n) in posted.enumerated() where fits(o, n) { pairs.append((hold: i, posted: j)) }
         }
+        return pairs.filter { pair in
+            holds[pair.hold].amountCents != posted[pair.posted].amountCents
+                && pairs.filter { $0.hold == pair.hold || $0.posted == pair.posted }.count == 1
+        }
+    }
+
+    /// True if a category was picked by hand or a note added.
+    static func isEdited(_ t: Txn) -> Bool { t.categorySource == .user || t.notes != nil }
+
+    /// True if both have a category picked by hand, or both a note: moving one would lose
+    /// the other.
+    static func bothEdited(_ a: Txn, _ b: Txn) -> Bool {
+        a.categorySource == .user && b.categorySource == .user || a.notes != nil && b.notes != nil
+    }
+
+    /// Deletes `old`, moving its user category and notes to `new` where that has none.
+    static func replaceTxn(_ db: Database, _ old: Txn, with new: Txn) throws {
+        if old.categorySource == .user && new.categorySource != .user {
+            try db.moveTxnCategory(old, to: new.id)
+        }
+        if let notes = old.notes, new.notes == nil { try db.setTxnNotes(new.id, notes) }
         try db.deleteTxn(old.id)
     }
 
     /// Writes one `/accounts` response. Pending rows the Bridge dropped are deleted; their
     /// user category and notes move to the posted replacement. Without one, a row carrying
-    /// either waits `pendingMatchDays` for it. New posted rows replace the same transaction
-    /// imported from a file by the desktop app.
+    /// either waits `pendingMatchDays` for it, or longer while an error names no bank. An
+    /// account without a transaction list keeps its rows. New posted rows replace the same
+    /// transaction imported from a file by the desktop app.
     @discardableResult
     public static func apply(_ db: Database, _ set: AccountSet, windowStart: Day, today: Day,
                              calendar: Calendar = .current) throws -> SyncReport {
@@ -134,21 +184,34 @@ public enum Sync {
         try db.transaction {
             // Older versions kept a file's copy of a transaction the bank sent later.
             let cleanup = try db.meta(importCleanupKey) == nil
+            let listed = try db.meta(holdsListedKey) ?? ""
+            var lastListed = (try? JSONDecoder().decode([String: String].self, from: Data(listed.utf8))) ?? [:]
 
-            let institutions = (try db.items().map(\.institutionName) + set.accounts.map(\.org.displayName))
-                .map { $0.lowercased() }
+            let known = try db.items()
+            func isBlank(_ name: String) -> Bool {
+                name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            // A blank name is in every message, or in none.
+            let institutions = (known.map(\.institutionName) + set.accounts.map(\.org.displayName))
+                .filter { !isBlank($0) }.map { $0.lowercased() }
             // An error that names no bank could be about any of them.
             let unattributed = messages.contains { message in
                 let text = message.lowercased()
                 return !institutions.contains { text.contains($0) }
+            }
+            func errorNaming(_ institution: String) -> String? {
+                if isBlank(institution) { return nil }
+                return messages.first { $0.lowercased().contains(institution.lowercased()) }
             }
 
             for a in set.accounts {
                 let item = itemID(a)
                 let institution = a.org.displayName
                 try db.upsertItem(id: item, institutionID: a.org.domain, name: institution)
-                let problem = messages.first { $0.lowercased().contains(institution.lowercased()) }
-                let synced: String? = problem == nil && !unattributed ? now : nil
+                let problem = errorNaming(institution)
+                // A bank that sent no list for an account must be asked for these days again.
+                let complete = !set.accounts.contains { itemID($0) == item && $0.transactions == nil }
+                let synced: String? = problem == nil && !unattributed && complete ? now : nil
                 try db.run("""
                     UPDATE items SET last_sync = COALESCE(?, last_sync), status = ?, error = ? WHERE item_id = ?
                     """, synced, problem == nil ? "ok" : "error", problem, item)
@@ -174,15 +237,26 @@ public enum Sync {
                 report.accounts += 1
 
                 var seen = Set<String>()
-                var postedNew: [Txn] = []
+                var newIDs = Set<String>()
+                // Holds that posted under their own id, as they were before.
+                var ownHolds: [String: Txn] = [:]
                 var unreadable = 0
-                for st in a.transactions {
-                    seen.insert("\(id):\(st.id)")
-                    guard let t = toTxn(account: id, st, today: today, calendar: calendar) else {
+                for st in a.transactions ?? [] {
+                    let txnID = "\(id):\(st.id)"
+                    let stored = try db.txn(txnID)
+                    seen.insert(txnID)
+                    // Without a date, the day it was first seen.
+                    guard let t = toTxn(account: id, st, undated: stored?.date ?? today, calendar: calendar) else {
                         unreadable += 1
                         continue
                     }
-                    if !t.pending, try db.txn(t.id) == nil { postedNew.append(t) }
+                    if t.pending {
+                        lastListed[t.id] = today.iso
+                    } else if stored == nil {
+                        newIDs.insert(t.id)
+                    } else if let stored, stored.pending {
+                        ownHolds[t.id] = stored
+                    }
                     try db.upsertTxn(t)
                     report.updated += 1
                 }
@@ -191,59 +265,106 @@ public enum Sync {
                         "\(institution) \(a.name): skipped \(unreadable) transactions with unreadable amounts")
                 }
 
-                let rows = try db.txns(account: id, through: today + importMatchDays)
+                var rows = try db.txns(account: id, through: today + importMatchDays)
                 let imported = rows.filter { $0.source == "ofx" || $0.source == "csv" }
-                let targets = cleanup ? rows.filter { !$0.pending && $0.source == "simplefin" } : postedNew
+                let targets = rows.filter {
+                    !$0.pending && $0.source == "simplefin"
+                        && (cleanup || ownHolds[$0.id] != nil || newIDs.contains($0.id))
+                }
+                func fileGap(_ copy: Txn, _ kept: Txn) throws -> Int? {
+                    guard let hold = ownHolds[kept.id] else {
+                        let apart = abs(kept.date - copy.date)
+                        return apart <= importMatchDays ? apart : nil
+                    }
+                    // A copy has the day of the hold or of the posting. The import compared one
+                    // added after a hold like it with that hold already: it is another purchase.
+                    guard copy.date == hold.date || copy.date == kept.date else { return nil }
+                    let compared = hold.amountCents == copy.amountCents
+                        && abs(hold.date - copy.date) <= importMatchDays && sameMerchant(hold, copy)
+                    return try !compared || db.addedBefore(copy.id, hold.id) ? 0 : nil
+                }
                 // A file and the bank can name one purchase differently, but then it must
                 // be the same day with a word in common: an equal amount is often another
                 // purchase, such as two fares.
-                var taken = Set<String>()
-                let filePairs = pairUp(imported, targets, days: importMatchDays) { i, j, apart in
+                var hadCopy = Set<String>()
+                let filePairs = try pairUp(imported, targets, gap: fileGap) { i, j, apart in
                     apart == 0 && sharesWord(imported[i].name, targets[j].name)
                 }
                 for pair in filePairs {
-                    let kept = targets[pair.new]
-                    // What was set on the bank's row stays.
-                    if kept.categorySource == .user || kept.notes != nil {
-                        try db.deleteTxn(imported[pair.old].id)
-                    } else {
-                        try replaceTxn(db, imported[pair.old], with: kept.id)
-                    }
-                    taken.insert(kept.id)
+                    let (copy, kept) = (imported[pair.old], targets[pair.new])
+                    try replaceTxn(db, copy, with: kept)
+                    hadCopy.insert(kept.id)
                 }
 
                 // A bank that reported an error sent no pending rows; that is not news.
-                if problem != nil { continue }
+                if problem != nil || a.transactions == nil { continue }
+                // With what the copies passed on.
+                if !hadCopy.isEmpty { rows = try db.txns(account: id, through: today + importMatchDays) }
                 // The posted row can arrive a sync before the pending one is dropped, so
                 // rows already stored count too, if nothing was set on them and the name fits.
-                var posted = postedNew.filter { !taken.contains($0.id) }
+                let listedRows = rows.filter { !$0.pending && $0.source == "simplefin" && seen.contains($0.id) }
+                var posted = listedRows.filter { newIDs.contains($0.id) }
                 let fresh = posted.count
-                let newIDs = Set(postedNew.map(\.id))
-                posted += rows.filter {
-                    !$0.pending && $0.source == "simplefin" && $0.categorySource != .user && $0.notes == nil
-                        && seen.contains($0.id) && !taken.contains($0.id) && !newIDs.contains($0.id)
-                }
-                let dropped = rows.filter {
-                    $0.pending && $0.source == "simplefin" && !seen.contains($0.id)
+                posted += listedRows.filter { !newIDs.contains($0.id) && !isEdited($0) }
+                let holds = rows.filter { $0.pending && $0.source == "simplefin" }
+                let dropped = holds.filter {
+                    !seen.contains($0.id)
                         // Rows before `earliest` can no longer be requested.
                         && ($0.date >= windowStart || $0.date < earliest)
                 }
-                let edited = dropped.filter { $0.categorySource == .user || $0.notes != nil }
-                for old in dropped where !(old.categorySource == .user || old.notes != nil) {
+                let edited = dropped.filter(isEdited)
+                for old in dropped where !isEdited(old) {
                     try db.deleteTxn(old.id)
                 }
-                let pairs = pairUp(edited, posted, days: pendingNamedDays) { _, j, apart in
-                    j < fresh && apart <= pendingMatchDays
+                // A hold can post on any day the bank listed it, or later.
+                func lastDay(_ hold: Txn) -> Day { lastListed[hold.id].flatMap { Day(iso: $0) } ?? hold.date }
+                func daysAfter(_ hold: Txn, _ t: Txn) -> Int {
+                    daysOutside(t.date, from: hold.date, to: lastDay(hold))
+                }
+                func holdGap(_ hold: Txn, _ t: Txn) -> Int? {
+                    let apart = abs(daysAfter(hold, t))
+                    guard apart <= pendingNamedDays && !bothEdited(hold, t) else { return nil }
+                    // The row that takes the place of a hold mostly comes as the hold goes.
+                    return apart + (newIDs.contains(t.id) ? 0 : 100)
+                }
+                // A row that had a copy stood beside the hold, so with another name it is
+                // another purchase.
+                var pairs = pairUp(edited, posted, gap: holdGap) { _, j, apart in
+                    j < fresh && apart <= pendingMatchDays && !hadCopy.contains(posted[j].id)
+                }
+                // After an error that names no bank, a missing hold can still be pending.
+                if !unattributed {
+                    for pair in pairChanged(holds, posted, daysAfter: daysAfter)
+                    where pair.posted < fresh && !bothEdited(holds[pair.hold], posted[pair.posted]) {
+                        if let i = edited.firstIndex(where: { $0.id == holds[pair.hold].id }) {
+                            pairs.append((old: i, new: pair.posted))
+                        }
+                    }
                 }
                 for pair in pairs {
-                    try replaceTxn(db, edited[pair.old], with: posted[pair.new].id)
+                    try replaceTxn(db, edited[pair.old], with: posted[pair.new])
                 }
                 let paired = Set(pairs.map(\.old))
-                for (i, old) in edited.enumerated() where today - old.date > pendingMatchDays && !paired.contains(i) {
+                for (i, old) in edited.enumerated()
+                where today - lastDay(old) > pendingMatchDays && !unattributed && !paired.contains(i) {
                     try db.deleteTxn(old.id)
                 }
             }
+            // A bank without accounts here has the error the Bridge names it in, or, when it was
+            // removed there, none: an old one would hold the window open for good.
+            let present = Set(set.accounts.map(itemID))
+            for bank in known where !present.contains(bank.id) {
+                let problem = errorNaming(bank.institutionName)
+                if problem == nil && unattributed { continue }
+                try db.run("UPDATE items SET status = ?, error = ? WHERE item_id = ?",
+                           problem == nil ? "ok" : "error", problem, bank.id)
+            }
             if cleanup { try db.setMeta(importCleanupKey, "1") }
+            let stillHeld = try lastListed.filter { try db.txn($0.key)?.pending == true }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let nowListed = String(decoding: try encoder.encode(stillHeld), as: UTF8.self)
+            if nowListed != listed { try db.setMeta(holdsListedKey, nowListed) }
         }
         return report
     }

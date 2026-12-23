@@ -9,11 +9,15 @@ Also available for [Linux](https://github.com/maxgreene123/finance-app-linux) an
 1. On [SimpleFIN Bridge](https://bridge.simplefin.org) ($1.50/month), add your banks and create an app connection. Copy the **setup token**.
 2. Open Finance, paste the token, and click **Connect**. To look around first, click **Try With Demo Data**.
 
-Finance syncs on launch when data is more than 4 hours old. On iPhone, pull down to sync. On Mac, press ⌘R.
+Finance syncs on launch when data is more than 4 hours old. On iPhone, pull down to sync. On Mac, press ⌘R. The first sync fetches the last 44 days.
+
+On Mac, ⌘1 to ⌘4 switch tabs and ⌘F searches transactions. Search finds names, categories, notes, and amounts, such as `42.17`.
 
 ## Categories
 
 The first match wins: your manual choice, your rules, transfers, then the built-in rules in `Packages/FinanceCore/Sources/FinanceCore/DefaultRules.swift`. When you change a category by hand, Finance offers to make it a rule. Transfers don't count as spending.
+
+In the category picker, touch and hold a category (Control-click on Mac) to change its icon, or to rename or delete one you made. Deleting one also deletes its rules and categorizes its transactions again.
 
 ## Sync between devices
 

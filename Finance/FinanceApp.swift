@@ -7,10 +7,13 @@ struct FinanceApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
-        WindowGroup {
+        // With an id, macOS saves the window's size under it. Without one it uses the names of the
+        // views inside, which change.
+        WindowGroup(id: "main") {
             Group {
                 if store.hasData || store.isConnected {
-                    RootView()
+                    // Erasing closes the screens that show erased data.
+                    RootView().id(store.dataGeneration)
                 } else {
                     WelcomeView()
                 }
@@ -19,6 +22,7 @@ struct FinanceApp: App {
             .environment(store)
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active { Task { await store.syncIfStale() } }
+                if phase == .background { store.syncPendingEdits() }
             }
             #if os(macOS)
             .frame(minWidth: 760, minHeight: 560)
@@ -35,6 +39,7 @@ struct FinanceApp: App {
             CommandGroup(replacing: .appSettings) {
                 OpenSettingsButton(title: "Settings…").keyboardShortcut(",")
             }
+            TabCommands()
         }
         #endif
 
@@ -59,6 +64,60 @@ enum AppTab: Hashable {
     case overview, activity, accounts, search
 }
 
+#if os(macOS)
+/// The tab of the window in front, for the menu bar.
+private nonisolated struct AppTabKey: FocusedValueKey {
+    typealias Value = Binding<AppTab>
+}
+
+/// Counts Find commands in the window in front, so each one moves to the search field.
+private nonisolated struct FindRequestsKey: FocusedValueKey {
+    typealias Value = Binding<Int>
+}
+
+nonisolated extension FocusedValues {
+    var appTab: Binding<AppTab>? {
+        get { self[AppTabKey.self] }
+        set { self[AppTabKey.self] = newValue }
+    }
+
+    var findRequests: Binding<Int>? {
+        get { self[FindRequestsKey.self] }
+        set { self[FindRequestsKey.self] = newValue }
+    }
+}
+
+/// View › Overview, Activity, Accounts, Search, and Edit › Find.
+private struct TabCommands: Commands {
+    @FocusedValue(\.appTab) private var tab
+    @FocusedValue(\.findRequests) private var findRequests
+
+    var body: some Commands {
+        CommandGroup(before: .sidebar) {
+            item("Overview", .overview, "1")
+            item("Activity", .activity, "2")
+            item("Accounts", .accounts, "3")
+            item("Search", .search, "4")
+            Divider()
+        }
+        CommandGroup(after: .pasteboard) {
+            Button("Find…") {
+                tab?.wrappedValue = .search
+                findRequests?.wrappedValue += 1
+            }
+            .keyboardShortcut("f")
+            .disabled(tab == nil)
+        }
+    }
+
+    private func item(_ title: String, _ target: AppTab, _ key: KeyEquivalent) -> some View {
+        Button(title) { tab?.wrappedValue = target }
+            .keyboardShortcut(key)
+            .disabled(tab == nil)
+    }
+}
+#endif
+
 struct RootView: View {
     @Environment(Store.self) private var store
     @State private var tab: AppTab = {
@@ -70,6 +129,7 @@ struct RootView: View {
         #endif
         return .overview
     }()
+    @State private var findRequests = 0
 
     var body: some View {
         TabView(selection: $tab) {
@@ -84,7 +144,7 @@ struct RootView: View {
                 AccountsView()
             }
             Tab(value: .search, role: .search) {
-                SearchView()
+                SearchView(findRequests: findRequests)
             }
         }
         #if os(iOS)
@@ -97,6 +157,8 @@ struct RootView: View {
         .tabViewSidebarBottomBar {
             SyncFooter()
         }
+        .focusedSceneValue(\.appTab, $tab)
+        .focusedSceneValue(\.findRequests, $findRequests)
         #endif
     }
 }
@@ -151,6 +213,8 @@ struct SyncAccessory: View {
                     Text(formatMoney(store.netWorth))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                         .contentTransition(.numericText())
                     if placement != .inline {
                         Text("Net worth").font(.caption2).foregroundStyle(.secondary)
@@ -165,6 +229,9 @@ struct SyncAccessory: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        // The bar has a fixed height, as the tab bar does; larger text is cut off.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityHint("Syncs your banks")
         .disabled(!store.isConnected)
         .animation(.snappy, value: store.netWorth)
     }

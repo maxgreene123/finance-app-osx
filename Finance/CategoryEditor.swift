@@ -3,20 +3,25 @@
 import FinanceCore
 import SwiftUI
 
-/// Names a new category and picks its icon, or changes the icon of an existing one.
+/// Names a new category and picks its icon, or changes the icon or the name of an existing one.
 struct CategoryEditor: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
-    /// The category whose icon to change; nil makes a new category.
+    /// The category to change; nil makes a new category.
     let category: FinanceCore.Category?
+    /// Whether an existing category's name can be changed too.
+    let renaming: Bool
     /// Called with the new category's id.
     var created: (Int64) -> Void = { _ in }
     @State private var name: String
     @State private var symbol: String?
     @State private var query = ""
+    @State private var error: String?
 
-    init(category: FinanceCore.Category?, name: String = "", created: @escaping (Int64) -> Void = { _ in }) {
+    init(category: FinanceCore.Category?, name: String = "", renaming: Bool = false,
+         created: @escaping (Int64) -> Void = { _ in }) {
         self.category = category
+        self.renaming = renaming
         self.created = created
         _name = State(initialValue: category?.name ?? name)
     }
@@ -30,19 +35,24 @@ struct CategoryEditor: View {
     }
 
     var body: some View {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let color = CategoryStyle.of(trimmed).color
         NavigationStack {
             Form {
                 Section {
                     HStack(spacing: 14) {
                         IconTile(symbol: current, color: color, size: 44)
-                        if category == nil {
+                        if category == nil || renaming {
                             TextField("Name", text: $name, prompt: Text("Category name"))
                                 .labelsHidden()
                         } else {
                             Text(name).font(.headline)
                         }
+                    }
+                }
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                 }
                 Section("Icon") {
@@ -67,7 +77,8 @@ struct CategoryEditor: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(category == nil ? "New Category" : "Change Icon")
+            .onChange(of: name) { error = nil }
+            .navigationTitle(category == nil ? "New Category" : renaming ? "Rename Category" : "Change Icon")
             .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -82,10 +93,20 @@ struct CategoryEditor: View {
         #if os(macOS)
         .frame(minWidth: 380, minHeight: 520)
         #endif
+        .noticeAlert()
     }
 
     private func save(_ trimmed: String) {
-        if let category {
+        if let category, renaming {
+            do {
+                try store.renameCategory(category, to: trimmed)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+            // The icon moved along with the name; only a new pick changes it.
+            if let symbol { store.setIcon(symbol == builtIn ? nil : symbol, for: trimmed) }
+        } else if let category {
             store.setIcon(current == builtIn ? nil : current, for: category.name)
         } else if let id = store.addCategory(trimmed, kind: .expense), let made = store.category(id) {
             // An existing category with this name keeps its icon unless one was picked.

@@ -9,20 +9,20 @@ struct OverviewView: View {
     @State private var month = Day.today().firstOfMonth
     @State private var showSettings = false
 
-    private var isCurrentMonth: Bool { month == Day.today().firstOfMonth }
+    private var isCurrentMonth: Bool { month == store.today.firstOfMonth }
 
     var body: some View {
         let ledger = store.ledger
         let spending = ledger.spendingByCategory(from: month, to: month.lastOfMonth)
-        let total = spending.reduce(0) { $0 + $1.spentCents }
-        let cashflow = Cashflow(income: ledger.income(from: month, to: month.lastOfMonth), spending: total)
+        // Not the sum of the categories: one with more refunds than purchases isn't among them.
+        let cashflow = ledger.cashflow(from: month, to: month.lastOfMonth)
 
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     if !store.itemsNeedingAttention.isEmpty { AttentionCard(items: store.itemsNeedingAttention) }
-                    SpendingCard(total: total, spending: spending, cashflow: cashflow)
-                    CategoriesCard(spending: spending, month: month)
+                    SpendingCard(spending: spending, cashflow: cashflow)
+                    CategoriesCard(spending: spending, month: month, isCurrentMonth: isCurrentMonth)
                     RecentCard(tab: $tab)
                 }
                 .padding(.horizontal)
@@ -54,6 +54,10 @@ struct OverviewView: View {
                 }
             }
             .sensoryFeedback(.selection, trigger: month)
+            // An app left open over the end of a month moves on with it.
+            .onChange(of: store.today) { old, new in
+                if month == old.firstOfMonth { month = new.firstOfMonth }
+            }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .navigationDestination(for: CategoryTotal.self) { c in
                 CategoryActivityView(categoryID: c.categoryID, name: c.name, month: month)
@@ -63,21 +67,22 @@ struct OverviewView: View {
 }
 
 private struct SpendingCard: View {
-    let total: Cents
     let spending: [CategoryTotal]
     let cashflow: Cashflow
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let flows = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         Card {
             CardLabel(title: "Spending", symbol: "chart.pie.fill")
-            Text(formatMoney(total))
+            Text(formatMoney(cashflow.spending))
                 .font(.system(size: 44, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .padding(.top, 6)
-            StackedBar(spending: spending, total: total)
+            StackedBar(spending: spending, total: spending.reduce(0) { $0 + $1.spentCents })
                 .padding(.vertical, 14)
-            HStack(spacing: 10) {
+            flows {
                 Flow(title: "Income", cents: cashflow.income, tint: .green, symbol: "arrow.down.left")
                 Flow(title: "Spent", cents: cashflow.spending, tint: .orange, symbol: "arrow.up.right")
                 Flow(title: "Net", cents: cashflow.net, tint: cashflow.net < 0 ? .red : .blue, symbol: "equal")
@@ -96,6 +101,8 @@ private struct SpendingCard: View {
                 Label(title, systemImage: symbol)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(formatMoneyShort(cents))
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
@@ -139,6 +146,7 @@ struct StackedBar: View {
 private struct CategoriesCard: View {
     let spending: [CategoryTotal]
     let month: Day
+    let isCurrentMonth: Bool
 
     var body: some View {
         Card(padding: 0) {
@@ -147,21 +155,26 @@ private struct CategoriesCard: View {
                 Spacer()
                 Text("Spent").font(.subheadline).foregroundStyle(.secondary)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
             .padding([.horizontal, .top], 16)
             .padding(.bottom, 6)
             if spending.isEmpty {
                 ContentUnavailableView("No spending", systemImage: "leaf",
-                                       description: Text("Nothing spent in \(month.monthTitle) yet."))
+                                       description: Text("Nothing spent in \(month.monthTitle)\(isCurrentMonth ? " yet" : "")."))
                     .padding(.bottom, 12)
             }
             ForEach(Array(spending.enumerated()), id: \.element.id) { i, c in
                 NavigationLink(value: c) {
                     HStack(spacing: 14) {
                         CategoryIcon(name: c.categoryID == nil ? nil : c.name)
-                        Text(c.name).foregroundStyle(.primary)
-                        Spacer()
-                        AmountPill(cents: c.spentCents, tint: CategoryStyle.of(c.name).color)
-                            .foregroundStyle(.primary)
+                        TitleAndAmount {
+                            Text(c.name).foregroundStyle(.primary)
+                        } amount: {
+                            AmountPill(cents: c.spentCents, tint: CategoryStyle.of(c.name).color)
+                                .foregroundStyle(.primary)
+                                .layoutPriority(1)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
@@ -239,7 +252,8 @@ struct CategoryActivityView: View {
                 && (categoryID == nil ? t.categoryID == nil && t.amountCents < 0 : t.categoryID == categoryID)
         }
         TransactionList(txns: rows, emptyTitle: "No transactions")
-            .navigationTitle(name)
+            // The name can change while this is open.
+            .navigationTitle(store.category(categoryID)?.name ?? name)
             .navigationSubtitle("\(month.monthTitle) \(month.yearTitle)")
     }
 }

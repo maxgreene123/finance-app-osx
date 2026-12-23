@@ -26,6 +26,17 @@ private final class Device {
         return try db.categories().first { $0.id == t.categoryID }?.name
     }
 
+    /// As `Sync.apply` does when a hold posts under another id.
+    func post(_ hold: String, as posted: String) throws {
+        let hold = try db.txn(hold)!
+        try db.moveTxnCategory(hold, to: posted)
+        try db.deleteTxn(hold.id)
+    }
+
+    func choose(_ id: String, _ name: String) throws {
+        try db.setTxnCategory(id, try category(name), source: .user)
+    }
+
     /// Reads the other devices' files, merges, applies, and returns the file this device writes.
     @discardableResult
     func sync(_ others: [CategorySync.File], at time: Double) throws -> CategorySync.File {
@@ -195,6 +206,170 @@ private final class Device {
         try mac.db.deleteTxn("hold")
         let file = try mac.sync([], at: 200)
         #expect(file.entries["txn:hold"] == CategorySync.Entry(value: "Dining", time: 100, device: "mac"))
+    }
+
+    @Test func choiceMovedFromAHoldDoesNotBeatALaterOneForThePostedRow() throws {
+        let mac = try Device("A")
+        try mac.addTxn("hold", "COFFEE SHOP")
+        try mac.db.setTxnCategory("hold", try mac.category("Dining"), source: .user)
+        try mac.sync([], at: 1000)
+
+        try mac.addTxn("posted", "COFFEE SHOP")
+        try mac.post("hold", as: "posted")
+        // The other device got the posted row first, and its choice was changed there.
+        let later = CategorySync.Entry(value: "Travel", time: 2000, device: "PEER")
+        let file = try mac.sync([CategorySync.File(device: "PEER", entries: ["txn:posted": later])], at: 3000)
+        #expect(try mac.txnCategory("posted") == "Travel")
+        #expect(file.entries["txn:posted"] == later)
+    }
+
+    @Test func choiceMovedFromAHoldIsShared() throws {
+        let mac = try Device("A")
+        try mac.addTxn("hold", "COFFEE SHOP")
+        try mac.db.setTxnCategory("hold", try mac.category("Dining"), source: .user)
+        try mac.sync([], at: 1000)
+        for id in ["posted", "other"] { try mac.addTxn(id, "COFFEE SHOP") }
+        try mac.post("hold", as: "posted")
+        try mac.choose("other", "Gas")
+        let file = try mac.sync([], at: 3000)
+        #expect(file.entries["txn:posted"] == CategorySync.Entry(value: "Dining", time: 1000, device: "A"))
+        #expect(file.entries["txn:other"] == CategorySync.Entry(value: "Gas", time: 3000, device: "A"))
+
+        // Changing it afterwards is an edit.
+        try mac.db.setTxnCategory("posted", try mac.category("Travel"), source: .user)
+        let edited = try mac.sync([], at: 4000)
+        #expect(edited.entries["txn:posted"] == CategorySync.Entry(value: "Travel", time: 4000, device: "A"))
+    }
+
+    @Test func choiceMadeNowIsNotTakenForOneMovedFromAHold() throws {
+        // The same category as the hold's, picked after an older choice was cleared here.
+        let mac = try Device("A")
+        for id in ["hold", "t1", "posted"] { try mac.addTxn(id, "COFFEE SHOP") }
+        try mac.choose("hold", "Dining")
+        try mac.sync([], at: 1000)
+        try mac.choose("t1", "Gas")
+        try mac.sync([], at: 2000)
+        try mac.db.setTxnCategory("t1", nil, source: .none)
+        try mac.sync([], at: 2500)
+        try mac.post("hold", as: "posted")
+        try mac.choose("t1", "Dining")
+        let file = try mac.sync([], at: 3000)
+        #expect(try mac.txnCategory("posted") == "Dining" && mac.txnCategory("t1") == "Dining")
+        #expect(file.entries["txn:posted"]?.time == 1000 && file.entries["txn:t1"]?.time == 3000)
+
+        // Picked again for the posted row itself, after another device's choice.
+        let phone = try Device("A")
+        for id in ["hold", "posted"] { try phone.addTxn(id, "COFFEE SHOP") }
+        try phone.choose("hold", "Dining")
+        try phone.sync([], at: 1000)
+        try phone.post("hold", as: "posted")
+        try phone.choose("posted", "Dining")
+        try phone.sync([CategorySync.File(device: "PEER", entries: [
+            "txn:posted": .init(value: "Travel", time: 2000, device: "PEER"),
+        ])], at: 3000)
+        #expect(try phone.txnCategory("posted") == "Dining")
+    }
+
+    /// Not shared before the hold posts, so the time of the earlier choice isn't its own.
+    @Test func choiceChangedOnAHoldBeforeItPostsIsNew() throws {
+        let mac = try Device("A")
+        for id in ["hold", "posted"] { try mac.addTxn(id, "COFFEE SHOP") }
+        try mac.choose("hold", "Dining")
+        try mac.sync([], at: 1000)
+        try mac.choose("hold", "Gas")
+        try mac.post("hold", as: "posted")
+        #expect(try mac.sync([], at: 2000).entries["txn:posted"]?.time == 2000)
+    }
+
+    @Test func holdsWithOneCategoryEachKeepTheirOwnTime() throws {
+        let mac = try Device("A")
+        for id in ["hold1", "hold2", "posted1", "posted2"] { try mac.addTxn(id, "COFFEE SHOP") }
+        try mac.choose("hold1", "Dining")
+        try mac.sync([], at: 1000)
+        try mac.choose("hold2", "Dining")
+        try mac.sync([], at: 2000)
+        try mac.post("hold1", as: "posted1")
+        try mac.post("hold2", as: "posted2")
+        let entries = try mac.sync([], at: 3000).entries
+        #expect(entries["txn:posted1"]?.time == 1000 && entries["txn:posted2"]?.time == 2000)
+    }
+
+    @Test func everyWayToSetACategoryForgetsTheHoldItMovedFrom() throws {
+        let mac = try Device("A")
+        let trip = try mac.db.addCategory("Trip", kind: .expense)
+        for id in ["hold", "posted"] { try mac.addTxn(id, "COFFEE SHOP") }
+        func move() throws {
+            if try mac.db.txn("hold") == nil { try mac.addTxn("hold", "COFFEE SHOP") }
+            try mac.choose("hold", "Trip")
+            try mac.post("hold", as: "posted")
+            #expect(try mac.db.movedFrom("posted") == "hold")
+        }
+        try move()
+        try mac.choose("posted", "Trip")
+        #expect(try mac.db.movedFrom("posted") == nil)
+        try move()
+        try CategorySync.apply(["txn:posted": "Gas"], to: mac.db)
+        #expect(try mac.db.movedFrom("posted") == nil)
+        try move()
+        try mac.db.deleteCategory(trip)
+        #expect(try mac.db.movedFrom("posted") == nil)
+        #expect(try mac.db.movedFrom("no such row") == nil)
+    }
+
+    @Test func deletedCategoryPickedLaterElsewhereKeepsItsKind() throws {
+        let (mac, desktop, phone) = (try Device("A"), try Device("B"), try Device("C"))
+        for device in [mac, desktop, phone] {
+            for id in ["t1", "t2"] { try device.addTxn(id, "ZORB") }
+        }
+        let side = try mac.db.addCategory("Side job", kind: .income)
+        try mac.choose("t1", "Side job")
+        let file = try mac.sync([], at: 1000)
+        try desktop.sync([file], at: 1000)
+        try phone.sync([file], at: 1000)
+
+        try mac.db.deleteCategory(side)
+        let fromMac = try mac.sync([], at: 2000)
+        try phone.sync([fromMac], at: 2000)
+        #expect(try phone.db.categoryID("Side job") == nil)
+        // Picked on the desktop before it hears of that.
+        try desktop.choose("t2", "Side job")
+        let fromDesktop = try desktop.sync([fromMac], at: 3000)
+        try mac.sync([fromDesktop], at: 4000)
+        try phone.sync([fromDesktop], at: 4000)
+        for device in [mac, desktop, phone] {
+            #expect(try device.db.categories().filter { $0.name == "Side job" }.map(\.kind) == [.income])
+        }
+    }
+
+    @Test func renamedCategoryPickedElsewhereByItsOldNameKeepsItsKind() throws {
+        let (mac, desktop) = (try Device("A"), try Device("B"))
+        for device in [mac, desktop] {
+            for id in ["t1", "t2"] { try device.addTxn(id, "ZORB") }
+        }
+        let side = try mac.db.addCategory("Side job", kind: .income)
+        try mac.choose("t1", "Side job")
+        try desktop.sync([try mac.sync([], at: 1000)], at: 1000)
+        try mac.db.renameCategory(side, to: "Freelance")
+        let fromMac = try mac.sync([], at: 2000)
+        // Picked on the desktop before it hears of that.
+        try desktop.choose("t2", "Side job")
+        try mac.sync([try desktop.sync([fromMac], at: 3000)], at: 4000)
+        for device in [mac, desktop] {
+            #expect(try device.db.categories().filter { $0.name == "Side job" }.map(\.kind) == [.income])
+        }
+    }
+
+    /// The newest rule wins, so devices must add shared rules in one order.
+    @Test func sharedRulesGetTheSameOrderOnEveryDevice() throws {
+        let phone = try Device("phone")
+        let patterns = ["AMAZON", "AMAZON PRIME", "AMAZON PRIME VIDEO", "APPLE", "B", "C", "D", "E"]
+        var entries: [String: CategorySync.Entry] = [:]
+        for p in patterns {
+            let key = CategorySync.ruleKey(Rule(pattern: p, categoryID: 0))
+            entries[key] = .init(value: "Shopping", time: 1, device: "mac")
+        }
+        try phone.sync([CategorySync.File(device: "mac", entries: entries)], at: 100)
+        #expect(try phone.db.rules().map(\.pattern) == patterns.reversed())
     }
 
     @Test func ruleKeyKeepsPipesInPatterns() {

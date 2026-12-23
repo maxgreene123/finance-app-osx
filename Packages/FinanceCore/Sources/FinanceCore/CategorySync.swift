@@ -221,9 +221,26 @@ public enum CategorySync {
         let missing = try missingTxns(db, state.observed.keys)
         state.observed = state.observed.filter { !missing.contains($0.key) }
         let local = try snapshot(db)
+        try keepMovedChoices(db, &state, local: local, gone: missing)
         stampEdits(&state, local: local, device: device, now: now)
         state.observed = local
         return local
+    }
+
+    /// A choice that a bank sync moved here from a transaction now gone wasn't made now. It
+    /// keeps the time it was made, or it would beat a later choice made for the new
+    /// transaction on another device.
+    private static func keepMovedChoices(_ db: Database, _ state: inout State, local: [String: String],
+                                         gone: Set<String>) throws {
+        if gone.isEmpty { return }
+        var moved: [String: Entry] = [:]
+        for (key, value) in local where state.observed[key] == nil {
+            guard let id = key.strippingPrefix("txn:"), let from = try db.movedFrom(id).map({ "txn:" + $0 }),
+                  gone.contains(from), let entry = state.entries[from], entry.value == value else { continue }
+            moved[key] = entry
+            state.observed[key] = value
+        }
+        mergeEntries(moved, into: &state.entries)
     }
 
     /// Records local edits now, so they carry the time they were made even when the other
@@ -253,19 +270,20 @@ public enum CategorySync {
     /// transaction this device doesn't have yet waits until it arrives from SimpleFIN.
     public static func apply(_ changes: [String: String?], to db: Database) throws {
         guard !changes.isEmpty else { return }
+        // By key, as in the desktop app: the newest rule wins, so every device must add
+        // shared rules in the same order.
+        let ordered = changes.sorted { $0.key < $1.key }
         try db.transaction {
             var ids = Dictionary(try db.categories().map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
             func categoryID(_ raw: String, kind: CategoryKind? = nil) throws -> Int64 {
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let id = ids[name] { return id }
-                // A built-in that was renamed here keeps its kind when another device still uses it.
-                let kind = kind ?? defaultCategories.first(where: { $0.0 == name })?.1 ?? .expense
-                let id = try db.addCategory(name, kind: kind)
+                let id = try db.addCategory(name, kind: kind ?? db.missingKind(name))
                 ids[name] = id
                 return id
             }
             // Categories first, so rules and choices that use them get the right kind.
-            for (key, value) in changes {
+            for (key, value) in ordered {
                 if let raw = key.strippingPrefix("category:"), let value = value {
                     let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     let kind = CategoryKind.parse(value)
@@ -278,7 +296,7 @@ public enum CategorySync {
             }
             var icons = try db.categoryIcons()
             let rulesByKey = Dictionary(grouping: try db.rules(), by: ruleKey)
-            for (key, value) in changes {
+            for (key, value) in ordered {
                 if let name = key.strippingPrefix("icon:") {
                     icons[name] = value
                 } else if key.hasPrefix("rule:"), let rule = parseRuleKey(key) {
@@ -299,6 +317,7 @@ public enum CategorySync {
             for (key, value) in changes where value == nil {
                 guard let name = key.strippingPrefix("category:"),
                       !defaultCategories.contains(where: { $0.0 == name }) else { continue }
+                try db.rememberKind(name)
                 try db.run("DELETE FROM categories WHERE \(unusedCategory)", name)
             }
             try db.setCategoryIcons(icons)

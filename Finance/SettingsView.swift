@@ -40,6 +40,7 @@ struct SettingsView: View {
                             LabeledContent(item.institutionName) {
                                 Image(systemName: item.needsAttention ? "exclamationmark.triangle.fill" : "checkmark")
                                     .foregroundStyle(item.needsAttention ? .orange : .secondary)
+                                    .accessibilityLabel(item.needsAttention ? "Needs attention" : "Working")
                             }
                         }
                         Link(destination: SimpleFIN.bridgeURL) {
@@ -52,7 +53,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Bank Connection")
                 } footer: {
-                    Text("The Bridge refreshes about once a day and returns up to 90 days of history. The access key is kept in the Keychain on this \(thisDevice) only.")
+                    Text("The Bridge refreshes about once a day. The first sync gets the last \(SimpleFIN.maxWindowDays) days. The access key is kept in the Keychain on this \(thisDevice) only.")
                 }
 
                 Section {
@@ -82,7 +83,7 @@ struct SettingsView: View {
                             LabeledContent("Last sync") { Text(last, format: .relative(presentation: .named)) }
                         }
                         Button {
-                            Task { await store.cloudSync() }
+                            Task { await store.syncCategoriesNow() }
                         } label: {
                             Label(store.isCloudSyncing ? "Syncing…" : "Sync Categories Now",
                                   systemImage: "arrow.triangle.2.circlepath.icloud")
@@ -126,7 +127,6 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .noticeAlert()
             .inlineTitle()
             .formStyle(.grouped)
             #if os(iOS)
@@ -157,8 +157,9 @@ struct SettingsView: View {
                     if !store.isConnected { dismiss() }
                 }
             } message: {
-                Text("Accounts, transactions, and rules are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.")
+                Text("Accounts, transactions, rules, and the categories you made are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.")
             }
+            .noticeAlert() // Around the sheets, so it knows when one covers it.
         }
     }
 }
@@ -221,12 +222,15 @@ struct NextcloudSignInView: View {
         #if os(macOS)
         .frame(width: 440)
         #endif
+        .noticeAlert()
         .onDisappear { signIn?.cancel() }
     }
 
     private func start() {
         guard let url = Nextcloud.serverURL(server) else {
-            error = "Enter your Nextcloud server address, such as cloud.example.com."
+            error = server.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://")
+                ? "Finance only connects to Nextcloud over HTTPS. Use an address that starts with https://."
+                : "Enter your Nextcloud server address, such as cloud.example.com."
             return
         }
         error = nil
@@ -234,10 +238,12 @@ struct NextcloudSignInView: View {
         signIn = Task {
             defer { signIn = nil }
             do {
+                // Signing in makes an app password on the server, so check first that it can be saved.
+                try Keychain.checkWritable(Keychain.nextcloudKey)
                 let flow = try await Nextcloud.startLogin(server: url)
                 openURL(flow.login)
                 let result = try await Nextcloud.finishLogin(flow, folder: folder)
-                await store.setNextcloud(result.account, password: result.password)
+                store.setNextcloud(result.account, password: result.password)
                 dismiss()
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
@@ -287,6 +293,7 @@ struct NextcloudFolderView: View {
         #if os(macOS)
         .frame(width: 440)
         #endif
+        .noticeAlert()
         .onAppear {
             if case .nextcloud(let account) = store.syncPlace { folder = account.folder }
         }
@@ -343,8 +350,10 @@ struct OpenSettingsButton: View {
 struct SetupTokenField: View {
     @Environment(Store.self) private var store
     @Binding var token: String
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let buttons = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         TextField("Setup token", text: $token, prompt: Text("Paste setup token"), axis: .vertical)
             .labelsHidden()
             .lineLimit(1...4)
@@ -353,13 +362,13 @@ struct SetupTokenField: View {
             .textInputAutocapitalization(.never)
             #endif
             .autocorrectionDisabled()
-        HStack {
+        buttons {
             PasteButton(payloadType: String.self) { strings in
                 if let s = strings.first { token = s }
             }
             .buttonBorderShape(.capsule)
             .labelStyle(.titleAndIcon)
-            Spacer()
+            if !textSize.isAccessibilitySize { Spacer() }
             Button {
                 Task {
                     await store.connect(setupToken: token)
@@ -369,7 +378,7 @@ struct SetupTokenField: View {
                 if store.isSyncing {
                     ProgressView()
                 } else {
-                    Text("Connect").fontWeight(.semibold)
+                    Text("Connect").fontWeight(.semibold).lineLimit(1)
                 }
             }
             .buttonStyle(.glassProminent)
@@ -474,6 +483,7 @@ struct WelcomeView: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollDismissesKeyboard(.immediately) // It covers the buttons below the token.
         }
     }
 }
