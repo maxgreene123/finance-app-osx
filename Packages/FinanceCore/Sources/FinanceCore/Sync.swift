@@ -71,7 +71,7 @@ public enum Sync {
 
     /// `undated` is the day for a transaction the bank gave none.
     static func toTxn(account: String, _ t: STxn, undated: Day, calendar: Calendar) -> Txn? {
-        guard let amount = t.amount.cents else { return nil }
+        guard !t.id.isEmpty, let amount = t.amount.cents else { return nil }
         let date = unixDay(t.posted, calendar: calendar)
             ?? t.transactedAt.flatMap { unixDay($0, calendar: calendar) } ?? undated
         let payee = t.payee.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
@@ -217,17 +217,21 @@ public enum Sync {
                     """, synced, problem == nil ? "ok" : "error", problem, item)
 
                 let id = accountID(a)
+                let saved = try db.account(id)
                 let balance: Cents
                 if let read = a.balance.cents {
                     balance = read
                 } else {
                     report.errors.append("\(institution) \(a.name): balance not updated, could not read it")
-                    balance = try db.account(id)?.balanceCents ?? 0
+                    balance = saved?.balanceCents ?? 0
                 }
-                let (name, mask) = splitMask(a.name)
+                // Without a name, an account keeps the one it had, with the kind guessed from it.
+                let unnamed = isBlank(a.name)
+                let (name, mask) = unnamed ? (saved?.name ?? "Account", saved?.mask) : splitMask(a.name)
                 try db.upsertAccount(Account(
                     id: id, itemID: item, institution: institution, name: name, mask: mask,
-                    kind: guessKind(name: a.name, institution: institution, balance: balance),
+                    kind: unnamed && saved != nil ? saved!.kind
+                        : guessKind(name: a.name, institution: institution, balance: balance),
                     balanceCents: balance, availableCents: a.availableBalance?.cents,
                     currency: a.currency.flatMap { $0.count == 3 ? $0 : nil } ?? "USD",
                     updatedAt: now))

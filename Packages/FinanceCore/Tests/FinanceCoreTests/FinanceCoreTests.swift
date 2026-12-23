@@ -1137,3 +1137,57 @@ private func sync(_ db: Database, on d: Int, _ rows: [String], errors: String = 
         #expect(changeLabel(from: 0, to: 3200) == "+$32")
     }
 }
+
+/// Accounts the bank sent without a name or without a balance.
+@Suite struct IncompleteAccountTests {
+    private func apply(_ db: Database, on d: Int, _ accounts: String...) throws -> SyncReport {
+        let set = try JSONDecoder().decode(
+            AccountSet.self, from: Data(#"{"accounts": [\#(accounts.joined(separator: ", "))]}"#.utf8))
+        return try Sync.apply(db, set, windowStart: november(1), today: november(d), calendar: utc)
+    }
+
+    private func account(_ id: String, _ fields: String, _ rows: String = "") -> String {
+        #"{"id": "\#(id)", \#(fields) "org": {"name": "Bank", "domain": "bank.example"}, "transactions": [\#(rows)]}"#
+    }
+
+    @Test(arguments: ["", #""name": null,"#, #""name": " ","#])
+    func accountWithoutANameKeepsItsOwnAndTheOthersSync(_ noName: String) throws {
+        let db = try Database.inMemory()
+        _ = try apply(db, on: 9, account("A", #""name": "Gold Card (1234)", "balance": "0.00","#))
+        let report = try apply(db, on: 10,
+                               account("A", noName + #""balance": "25.00","#, bankRow("T", 10, "-5.00", "KROGER")),
+                               account("B", #""name": "Checking", "balance": "7.00","#),
+                               account("C", noName + #""balance": "3.00","#))
+        #expect(report.errors.isEmpty && report.accounts == 3)
+        let kept = try #require(try db.account("sfin:A"))
+        // Still a card, though the balance alone reads like a bank account.
+        #expect(kept.name == "Gold Card" && kept.mask == "1234" && kept.kind == "credit" && kept.balanceCents == 2500)
+        #expect(try db.account("sfin:B")?.balanceCents == 700)
+        #expect(try db.account("sfin:C")?.name == "Account")
+        #expect(try db.allTxns().map(\.id) == ["sfin:A:T"])
+    }
+
+    @Test(arguments: ["", #""balance": null,"#])
+    func accountWithoutABalanceKeepsItsOwnAndTheOthersSync(_ noBalance: String) throws {
+        let db = try Database.inMemory()
+        _ = try apply(db, on: 9, account("A", #""name": "Checking", "balance": "40.00","#))
+        let report = try apply(db, on: 10,
+                               account("A", #""name": "Checking","# + noBalance, bankRow("T", 10, "-5.00", "KROGER")),
+                               account("B", #""name": "Savings", "balance": "7.00","#))
+        #expect(report.errors == ["Bank Checking: balance not updated, could not read it"])
+        #expect(try db.account("sfin:A")?.balanceCents == 4000 && db.account("sfin:B")?.balanceCents == 700)
+        // No balance is written down for a day the bank sent none.
+        #expect(try db.balanceHistory().filter { $0.accountID == "sfin:A" }.map(\.day) == [november(9)])
+        #expect(try db.allTxns().map(\.id) == ["sfin:A:T"])
+    }
+
+    @Test(arguments: [#""posted": 1, "amount": "-1.00""#, #""id": null, "posted": 1, "amount": "-1.00""#,
+                      #""id": "X", "posted": 1"#, #""id": "X", "posted": 1, "amount": null"#])
+    func transactionWithoutAnIDOrAmountCostsOnlyItself(_ fields: String) throws {
+        let db = try Database.inMemory()
+        let report = try apply(db, on: 10, account("A", #""name": "Checking", "balance": "40.00","#,
+                                                   "{\(fields)}, " + bankRow("T", 10, "-5.00", "KROGER")))
+        #expect(report.errors == ["Bank Checking: skipped 1 transactions with unreadable amounts"])
+        #expect(try db.allTxns().map(\.id) == ["sfin:A:T"])
+    }
+}

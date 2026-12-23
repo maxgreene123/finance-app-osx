@@ -96,9 +96,31 @@ private func normalize(_ raw: String, starredWords: Bool) -> String {
 
 private func isWordChar(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
 
+/// `containsWord` for ASCII text, by bytes. Nil if either has other characters.
+private func containsASCIIWord(_ hay: String, _ needle: String) -> Bool? {
+    func isWordByte(_ b: UInt8) -> Bool { (48...57).contains(b) || (65...90).contains(b) || (97...122).contains(b) }
+    let found: Bool?? = hay.utf8.withContiguousStorageIfAvailable { h in
+        needle.utf8.withContiguousStorageIfAvailable { n -> Bool? in
+            guard h.allSatisfy({ $0 < 128 }), n.allSatisfy({ $0 < 128 }) else { return nil }
+            var start = 0
+            while start + n.count <= h.count {
+                let end = start + n.count
+                if h[start] == n[0], start == 0 || !isWordByte(h[start - 1]), end == h.count || !isWordByte(h[end]),
+                   h[start..<end].elementsEqual(n) { return true }
+                start += 1
+            }
+            return false
+        } ?? nil
+    }
+    return found ?? nil
+}
+
 /// True if `needle` appears in `hay` on word boundaries.
 public func containsWord(_ hay: String, _ needle: String) -> Bool {
     if needle.isEmpty { return false }
+    // Every transaction is compared with hundreds of patterns on the main thread. Cleaned
+    // names are ASCII, and comparing characters takes seconds for years of transactions.
+    if let found = containsASCIIWord(hay, needle) { return found }
     var searchStart = hay.startIndex
     while let r = hay.range(of: needle, range: searchStart..<hay.endIndex) {
         let beforeOK = r.lowerBound == hay.startIndex || !isWordChar(hay[hay.index(before: r.lowerBound)])
@@ -196,6 +218,10 @@ public struct Categorizer {
     /// (normalized pattern, sign, category id), trades, then longest pattern first.
     private let defaults: [(String, Sign, Int64)]
     private let transfers: Int64?
+    /// The built-in category of names already looked up. Banks repeat names, and comparing one
+    /// with every built-in rule takes half a millisecond.
+    private final class Known { var categories: [String: Int64?] = [:] }
+    private let known = Known()
 
     public init(rules: [Rule], categories: [Category]) {
         let byName = Dictionary(categories.map { ($0.name, $0.id) }, uniquingKeysWith: { a, _ in a })
@@ -226,12 +252,13 @@ public struct Categorizer {
         }
         if t.isTransfer, let transfers { return (transfers, .default) }
         let starred = normalizeWithStarredWords(t.name)
-        for (pat, sign, cat) in defaults
-        where sign.allows(t.amountCents)
-            && (containsWord(merchant, pat) || containsWord(name, pat) || containsWord(starred, pat)) {
-            return (cat, .default)
-        }
-        return (nil, .none)
+        let key = "\(t.amountCents.signum())\n\(merchant)\n\(name)\n\(starred)"
+        let category = known.categories[key] ?? defaults.first { pat, sign, _ in
+            sign.allows(t.amountCents)
+                && (containsWord(merchant, pat) || containsWord(name, pat) || containsWord(starred, pat))
+        }?.2
+        known.categories[key] = .some(category)
+        return (category, category == nil ? .none : .default)
     }
 
     /// Re-categorizes everything not set by hand. Returns how many changed.

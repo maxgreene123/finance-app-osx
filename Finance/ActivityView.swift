@@ -70,16 +70,15 @@ private struct FilterChips: View {
 
 struct SearchView: View {
     @Environment(Store.self) private var store
-    /// Changes with each Find command.
-    var findRequests = 0
+    @Environment(\.findRequests) private var findRequests
     @State private var query = ""
     @FocusState private var searching: Bool
 
     var body: some View {
         let q = straightQuotes(query.trimmingCharacters(in: .whitespaces))
-        let hasQuote = q.contains("'")
+        let hasQuote = q.contains { "'\"".contains($0) }
         let rows = q.isEmpty ? [] : store.txns.filter { t in
-            [store.name(t), t.name, store.category(t.categoryID)?.name, t.notes]
+            [store.name(t), t.name, store.category(t.categoryID)?.name ?? "Uncategorized", t.notes]
                 .contains { $0.map { (hasQuote ? straightQuotes($0) : $0).localizedCaseInsensitiveContains(q) } ?? false }
                 || amountMatches(t.amountCents, q)
         }
@@ -90,6 +89,9 @@ struct SearchView: View {
                                            description: Text("Merchant, category, note, or amount."))
                 } else {
                     TransactionList(txns: rows, emptyTitle: "No results for “\(q)”")
+                        // A new list for each search: with years of transactions, macOS can need
+                        // minutes to turn a few rows into thousands of others.
+                        .id(q)
                 }
             }
             .navigationTitle("Search")
@@ -99,9 +101,9 @@ struct SearchView: View {
         .onChange(of: findRequests, initial: true) { if findRequests > 0 { searching = true } }
     }
 
-    /// iPhone types ’ in a search for a name the bank writes with '.
+    /// iPhone types ’ and “ ” in a search for a name the bank writes with ' or ".
     private func straightQuotes(_ s: String) -> String {
-        s.replacingOccurrences(of: "’", with: "'")
+        s.replacing(/[‘’]/, with: "'").replacing(/[“”]/, with: "\"")
     }
 }
 
@@ -111,12 +113,23 @@ struct TransactionList<Header: View>: View {
     let txns: [Txn]
     let emptyTitle: String
     @ViewBuilder var header: Header
+    @Environment(\.findRequests) private var findRequests
+    @State private var selected: Txn.ID?
+
+    /// The iPhone needs no selection: it keeps an open transaction when the tab changes.
+    private var selection: Binding<Txn.ID?>? {
+        #if os(macOS)
+        $selected
+        #else
+        nil
+        #endif
+    }
 
     var body: some View {
         let pending = txns.filter(\.pending)
         let posted = txns.filter { !$0.pending }
         let days = Dictionary(grouping: posted, by: \.date).sorted { $0.key > $1.key }
-        List {
+        List(selection: selection) {
             header
             if txns.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: "tray")
@@ -143,11 +156,16 @@ struct TransactionList<Header: View>: View {
             }
         }
         .groupedList()
+        // On the Mac, a row opened before a change of tab stays selected, and a click on a
+        // selected row does nothing.
+        .onAppear { selected = nil }
     }
 
     private func row(_ t: Txn) -> some View {
         NavigationLink {
             TransactionDetailView(txnID: t.id)
+                // macOS does not pass on a value that is set for one tab only.
+                .environment(\.findRequests, findRequests)
         } label: {
             TransactionRow(txn: t)
         }

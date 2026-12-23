@@ -28,9 +28,12 @@ nonisolated enum SyncTarget: Sendable {
     case folder(URL)
     case nextcloud(Nextcloud)
 
-    func read(except device: String, createMissing: Bool) async throws -> [CategorySync.File] {
+    /// The sync files except the one of `device`, and how many seconds this device's clock is
+    /// ahead of the server's. A folder has no server, so there it is 0.
+    func read(except device: String, createMissing: Bool) async throws
+        -> (files: [CategorySync.File], clockAhead: Int) {
         switch self {
-        case .folder(let url): try await CloudFolder.read(url, except: device)
+        case .folder(let url): (try await CloudFolder.read(url, except: device), 0)
         case .nextcloud(let server): try await server.read(except: device, createMissing: createMissing)
         }
     }
@@ -60,7 +63,8 @@ nonisolated enum CloudFolder {
         return (url, stale)
     }
 
-    /// The other devices' files. Off the main actor: iCloud may download a file before it can be read.
+    /// The sync files except the one of `device`; empty reads all. Off the main actor: iCloud may
+    /// download a file before it can be read.
     @concurrent
     static func read(_ folder: URL, except device: String) async throws -> [CategorySync.File] {
         try withAccess(folder) {
@@ -72,8 +76,14 @@ nonisolated enum CloudFolder {
                 guard CategorySync.isSyncFile(name, otherThan: device) else { continue }
                 let url = folder.appending(path: name)
                 try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                let data: Data
+                do { data = try coordinatedRead(url) } catch {
+                    // The first sync after joining needs them all: old choices get their times from them.
+                    if device.isEmpty { throw error }
+                    continue
+                }
                 // A file that doesn't decode may still be arriving; the next sync reads it.
-                if let file = try? JSONDecoder().decode(CategorySync.File.self, from: coordinatedRead(url)),
+                if let file = try? JSONDecoder().decode(CategorySync.File.self, from: data),
                    file.version == 1, CategorySync.fileName(file.device) == name {
                     files.append(file)
                 }

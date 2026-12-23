@@ -6,6 +6,8 @@ import SwiftUI
 struct TransactionDetailView: View {
     @Environment(Store.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.findRequests) private var findRequests
     let txnID: String
     @State private var notes = ""
     @State private var rulePrompt: RulePrompt?
@@ -57,9 +59,11 @@ struct TransactionDetailView: View {
                     pickingCategory = true
                 } label: {
                     HStack {
-                        Text("Category").foregroundStyle(.primary)
-                        Spacer()
-                        Text(category?.name ?? "Uncategorized").foregroundStyle(.secondary)
+                        TitleAndAmount {
+                            Text("Category").foregroundStyle(.primary)
+                        } amount: {
+                            Text(category?.name ?? "Uncategorized").foregroundStyle(.secondary)
+                        }
                         Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
                     }
                     .contentShape(.rect)
@@ -74,7 +78,7 @@ struct TransactionDetailView: View {
             }
 
             Section {
-                LabeledContent("Date", value: txn.date.date().formatted(date: .long, time: .omitted))
+                LabeledContent("Date", value: txn.date.formatted(Date.FormatStyle(date: .long, time: .omitted)))
                 if let account {
                     LabeledContent("Account") {
                         Text([account.name, account.mask.map { "••\($0)" }].compactMap { $0 }.joined(separator: " "))
@@ -98,7 +102,11 @@ struct TransactionDetailView: View {
         // The store has the text too, to save it when a sync replaces this transaction or the
         // app quits.
         .onChange(of: notes) { store.noteDrafts[txn.id] = notes == (txn.notes ?? "") ? nil : notes }
+        // Another window can save a note for the same transaction.
+        .onChange(of: txn.notes) { old, new in if notes == (old ?? "") { notes = new ?? "" } }
         .onDisappear { store.saveNoteDrafts() }
+        // The search field is on the screen before this one.
+        .onChange(of: findRequests) { dismiss() }
         // The app can be closed from the background without onDisappear.
         .onChange(of: scenePhase) { _, phase in if phase != .active { store.saveNoteDrafts() } }
         // A dialog can't present over a sheet that is still dismissing.
@@ -123,7 +131,7 @@ struct TransactionDetailView: View {
             Button("Create Rule") { store.addRule(pattern: p.pattern, categoryID: p.categoryID) }
             Button("Just This One", role: .cancel) {}
         } message: { p in
-            Text("\(p.others) other transaction\(p.others == 1 ? "" : "s") match. Your own choices are never changed.")
+            Text("\(p.others) other transaction\(p.others == 1 ? " matches" : "s match"). Your own choices are never changed.")
         }
     }
 

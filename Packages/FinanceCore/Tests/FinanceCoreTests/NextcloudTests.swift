@@ -23,9 +23,12 @@ private final class FakeNextcloud: Sendable {
     private let pollsBeforeApproval: Int
     /// Requests for the user id that fail before one works.
     private let userFailures: Int
+    /// Seconds the server's clock is behind this one.
+    let clockBehind: TimeInterval
 
-    init(host: String, pollsBeforeApproval: Int = 2, userFailures: Int = 0) {
+    init(host: String, pollsBeforeApproval: Int = 2, userFailures: Int = 0, clockBehind: TimeInterval = 0) {
         self.host = host
+        self.clockBehind = clockBehind
         self.pollsBeforeApproval = pollsBeforeApproval
         self.userFailures = userFailures
     }
@@ -116,7 +119,8 @@ private final class StubProtocol: URLProtocol {
             return
         }
         let (status, data) = server.handle(request, body: request.httpBody ?? request.httpBodyStream.map(readAll) ?? Data())
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let headers = ["Date": (Date() - server.clockBehind).formatted(.http)]
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -204,16 +208,18 @@ private final class StubProtocol: URLProtocol {
         let phone = Nextcloud(account: account(host), password: FakeNextcloud.appPassword, session: session)
 
         // The first read creates the folder and its parent.
-        #expect(try await mac.read(except: "mac").isEmpty)
+        #expect(try await mac.read(except: "mac").files.isEmpty)
         let entry = CategorySync.Entry(value: "Dining", time: 100, device: "mac")
         try await mac.write(CategorySync.File(device: "mac", entries: ["txn:t1": entry]))
         #expect(fake.files.keys.sorted() == ["/remote.php/dav/files/max/Apps/Finance/finance-sync-mac.json"])
 
         // Other files in the folder are ignored, and a device skips its own file.
         fake.put("/remote.php/dav/files/max/Apps/Finance/notes.txt", Data("hi".utf8))
-        let seen = try await phone.read(except: "phone")
+        let seen = try await phone.read(except: "phone").files
         #expect(seen.count == 1 && seen[0].device == "mac" && seen[0].entries["txn:t1"] == entry)
-        #expect(try await mac.read(except: "mac").isEmpty)
+        #expect(try await mac.read(except: "mac").files.isEmpty)
+        // Except on its first sync after joining, which reads all files.
+        #expect(try await mac.read(except: "").files.map(\.device) == ["mac"])
 
         await mac.revoke()
         #expect(fake.revoked)
@@ -228,7 +234,26 @@ private final class StubProtocol: URLProtocol {
         let phone = Nextcloud(account: account(host, folder: "My Money"), password: FakeNextcloud.appPassword,
                               session: session)
         try await mac.write(CategorySync.File(device: "mac", entries: [:]))
-        #expect(try await phone.read(except: "phone").map(\.device) == ["mac"])
+        #expect(try await phone.read(except: "phone").files.map(\.device) == ["mac"])
+    }
+
+    @Test func readingTellsHowFarThisClockIsAheadOfTheServers() async throws {
+        for (behind, ahead) in [(3600.0, 3600...3605), (-3600, -3600 ... -3595), (2, 0...0)] {
+            let host = "clock\(Int(behind)).test"
+            let session = StubProtocol.session(for: FakeNextcloud(host: host, clockBehind: behind), host: host)
+            let client = Nextcloud(account: account(host), password: FakeNextcloud.appPassword, session: session)
+            // The first reply says that the folder is missing.
+            for _ in 0..<2 { #expect(try await ahead.contains(client.read(except: "mac").clockAhead)) }
+        }
+    }
+
+    /// The header has whole seconds, and the reply takes a moment.
+    @Test func fewSecondsAreNotAWrongClock() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for (off, ahead) in [(0.0, 0), (4.9, 0), (-4.9, 0), (5, 5), (-5, -5), (86400, 86400)] {
+            #expect(Nextcloud.clockAhead(of: "Fri, 15 Jan 2027 08:00:00 GMT", now: now + off) == ahead)
+        }
+        #expect(Nextcloud.clockAhead(of: nil) == 0 && Nextcloud.clockAhead(of: "soon") == 0)
     }
 
     @Test func wrongPasswordMeansSignedOut() async throws {

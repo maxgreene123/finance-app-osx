@@ -25,6 +25,10 @@ public struct SAmount: Decodable, Sendable {
             cents = nil
         }
     }
+
+    /// The bank sent no amount.
+    static let missing = SAmount(cents: nil)
+    private init(cents: Cents?) { self.cents = cents }
 }
 
 public struct SOrg: Decodable, Sendable {
@@ -41,6 +45,7 @@ public struct SOrg: Decodable, Sendable {
 }
 
 public struct STxn: Decodable, Sendable {
+    /// Empty if the bank sent none.
     public var id: String
     public var posted: Int64
     public var amount: SAmount
@@ -57,9 +62,9 @@ public struct STxn: Decodable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         posted = try c.decodeIfPresent(Int64.self, forKey: .posted) ?? 0
-        amount = try c.decode(SAmount.self, forKey: .amount)
+        amount = try c.decodeIfPresent(SAmount.self, forKey: .amount) ?? .missing
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         payee = try c.decodeIfPresent(String.self, forKey: .payee)
         memo = try c.decodeIfPresent(String.self, forKey: .memo)
@@ -70,6 +75,7 @@ public struct STxn: Decodable, Sendable {
 
 public struct SAccount: Decodable, Sendable {
     public var id: String
+    /// Empty if the bank sent none.
     public var name: String
     public var org: SOrg
     public var currency: String?
@@ -86,10 +92,10 @@ public struct SAccount: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         org = try c.decodeIfPresent(SOrg.self, forKey: .org) ?? SOrg()
         currency = try c.decodeIfPresent(String.self, forKey: .currency)
-        balance = try c.decode(SAmount.self, forKey: .balance)
+        balance = try c.decodeIfPresent(SAmount.self, forKey: .balance) ?? .missing
         availableBalance = try c.decodeIfPresent(SAmount.self, forKey: .availableBalance)
         transactions = c.contains(.transactions)
             ? try c.decodeIfPresent([STxn].self, forKey: .transactions) : []

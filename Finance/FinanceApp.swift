@@ -64,6 +64,11 @@ enum AppTab: Hashable {
     case overview, activity, accounts, search
 }
 
+extension EnvironmentValues {
+    /// Changes with each Find command.
+    @Entry var findRequests = 0
+}
+
 #if os(macOS)
 /// The tab of the window in front, for the menu bar.
 private nonisolated struct AppTabKey: FocusedValueKey {
@@ -144,7 +149,8 @@ struct RootView: View {
                 AccountsView()
             }
             Tab(value: .search, role: .search) {
-                SearchView(findRequests: findRequests)
+                // Only here: a transaction open in another tab stays open.
+                SearchView().environment(\.findRequests, findRequests)
             }
         }
         #if os(iOS)

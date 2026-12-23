@@ -151,6 +151,13 @@ public final class Database {
     private var statements: [String: OpaquePointer] = [:]
 
     public init(path: String) throws {
+        // On a Mac, other accounts could read a new file. The desktop app does the same. Before
+        // opening too: SQLite opens a read-only file without an error, then can't save anything.
+        func protect() {
+            if path == ":memory:" { return }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        }
+        protect()
         guard sqlite3_open(path, &handle) == SQLITE_OK else {
             let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
             sqlite3_close(handle)
@@ -158,10 +165,7 @@ public final class Database {
         }
         // The desktop app can have the same file open: wait for its write instead of failing.
         sqlite3_busy_timeout(handle, 5000)
-        // On a Mac, other accounts could read a new file. The desktop app does the same.
-        if path != ":memory:" {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
-        }
+        protect()
         try execute("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
         try migrate()
     }

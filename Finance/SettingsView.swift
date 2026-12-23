@@ -157,7 +157,7 @@ struct SettingsView: View {
                     if !store.isConnected { dismiss() }
                 }
             } message: {
-                Text("Accounts, transactions, rules, and the categories you made are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.")
+                Text("Accounts, transactions, rules, and the categories you made are deleted from this \(thisDevice)\(store.isCloudSyncOn ? ", and it stops syncing with your other devices" : ""). This can't be undone.\(store.isConnected ? " SimpleFIN stays connected, so the next sync brings recent transactions back." : "")")
             }
             .noticeAlert() // Around the sheets, so it knows when one covers it.
         }

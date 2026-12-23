@@ -182,7 +182,9 @@ private struct NoticeAlert: ViewModifier {
             } message: { n in
                 Text(n.message)
             }
-            .onChange(of: store.notice?.id, initial: true) { update() }
+            // Not at once: a sheet that starts to close in the same moment would stay open for
+            // good if it showed an alert. The view behind it takes the notice when it is gone.
+            .onChange(of: store.notice?.id, initial: true) { Task { update() } }
             .onChange(of: appearsActive) { update() }
             .onChange(of: sheetsAbove) { update() }
             .onAppear { sheetsAboveParent?.wrappedValue += 1 }
@@ -286,10 +288,10 @@ extension Day {
         if self == today { return "Today" }
         if self == today - 1 { return "Yesterday" }
         let sameYear = components.year == today.components.year
-        return date().formatted(sameYear ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
-                                         : .dateTime.month(.abbreviated).day().year())
+        return formatted(sameYear ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
+                                  : .dateTime.month(.abbreviated).day().year())
     }
 
-    var monthTitle: String { date().formatted(.dateTime.month(.wide)) }
+    var monthTitle: String { formatted(.dateTime.month(.wide)) }
     var yearTitle: String { String(components.year) }
 }

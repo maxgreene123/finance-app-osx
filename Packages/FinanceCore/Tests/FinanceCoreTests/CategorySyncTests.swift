@@ -372,6 +372,100 @@ private final class Device {
         #expect(try phone.db.rules().map(\.pattern) == patterns.reversed())
     }
 
+    @Test func joiningAgainKeepsWhatTheOthersChangedSince() throws {
+        let mac = try Device("A")
+        for id in ["changed", "cleared", "edited", "new"] { try mac.addTxn(id, "ZORBLAX DUNN") }
+        for id in ["changed", "cleared", "edited"] { try mac.choose(id, "Travel") }
+        let own = try mac.sync([], at: 1000)
+
+        // Stopped. Both devices change something, then this one connects again.
+        mac.state = CategorySync.State()
+        try mac.choose("edited", "Pets")
+        try mac.choose("new", "Gas")
+        let others = CategorySync.File(device: "B", entries: [
+            "txn:changed": .init(value: "Dining", time: 2000, device: "B"),
+            "txn:cleared": .init(value: nil, time: 2000, device: "B"),
+            "txn:edited": .init(value: "Home", time: 2000, device: "B"),
+        ])
+        let file = try mac.sync([own, others], at: 3000)
+        #expect(try CategorySync.snapshot(mac.db) == ["txn:changed": "Dining", "txn:edited": "Pets", "txn:new": "Gas"])
+        #expect(file.entries["txn:changed"]?.time == 2000 && file.entries["txn:new"]?.time == 3000)
+    }
+
+    @Test(arguments: [CategorySync.Mode.chooseSource, .downloadFrom("C"), .downloadFrom("no file yet"), .downloadAll])
+    func joiningAgainInAnotherModeFirstKeepsWhatTheOthersChangedSince(_ first: CategorySync.Mode) throws {
+        let mac = try Device("A")
+        try mac.addTxn("t1", "ZORBLAX DUNN")
+        try mac.choose("t1", "Travel")
+        let own = try mac.sync([], at: 1000)
+        let files = [own, CategorySync.File(device: "B", entries: ["txn:t1": .init(value: "Dining", time: 2000, device: "B")]),
+                     CategorySync.File(device: "C", entries: [:])]
+
+        mac.state = CategorySync.State()
+        _ = try? CategorySync.reconcile(mac.db, state: &mac.state, remote: files, device: "A", mode: first)
+        // The app reads its own file only until it has joined.
+        try mac.sync(mac.state.database == nil ? files : Array(files.dropFirst()), at: 3000)
+        #expect(try mac.txnCategory("t1") == "Dining")
+    }
+
+    /// Until the first sync has read the other files, an old choice looks like a new one.
+    @Test func nothingIsAnEditBeforeTheFirstSync() throws {
+        let mac = try Device("A")
+        try mac.addTxn("t1", "ZORBLAX DUNN")
+        try mac.choose("t1", "Travel")
+        let own = try mac.sync([], at: 1000)
+        mac.state = CategorySync.State()
+        #expect(try !CategorySync.recordEdits(mac.db, state: &mac.state, device: "A", now: Date(timeIntervalSince1970: 3000)))
+        let other = CategorySync.File(device: "B", entries: ["txn:t1": .init(value: "Dining", time: 2000, device: "B")])
+        try mac.sync([own, other], at: 4000)
+        #expect(try mac.txnCategory("t1") == "Dining")
+        // From then on, edits get their time at once.
+        try mac.choose("t1", "Pets")
+        #expect(try CategorySync.recordEdits(mac.db, state: &mac.state, device: "A", now: Date(timeIntervalSince1970: 5000)))
+        #expect(mac.state.entries["txn:t1"]?.time == 5000)
+    }
+
+    /// Edits go by the server's clock.
+    @Test func choiceMadeWithAFastClockLosesToALaterOne() throws {
+        let mac = try Device("A")
+        for id in ["t1", "t2"] { try mac.addTxn(id, "ZORBLAX DUNN") }
+        try mac.choose("t1", "Travel")
+        // As if this clock showed an hour more than the server's.
+        mac.state.clockAhead = 3600
+        let later = CategorySync.File(device: "B", entries: ["txn:t1": .init(value: "Dining", time: 8200, device: "B")])
+        try mac.sync([later], at: 10000)
+        #expect(try mac.txnCategory("t1") == "Dining")
+        // The same for an edit made while the server can't be reached.
+        try mac.choose("t2", "Travel")
+        _ = try CategorySync.recordEdits(mac.db, state: &mac.state, device: "A", now: Date(timeIntervalSince1970: 11000))
+        #expect(mac.state.entries["txn:t2"]?.time == 7400)
+    }
+
+    /// State saved by an older version has no clock, and the shared file never gets one.
+    @Test func clockStaysOutOfTheSharedFile() throws {
+        let old = Data(#"{"entries": {}, "observed": {"icon:Dining": "mug.fill"}, "database": "X"}"#.utf8)
+        var state = try JSONDecoder().decode(CategorySync.State.self, from: old)
+        #expect(state.clockAhead == nil && state.observed.count == 1)
+        state.clockAhead = 60
+        #expect(try JSONDecoder().decode(CategorySync.State.self, from: JSONEncoder().encode(state)).clockAhead == 60)
+        let shared = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CategorySync.File(device: "A", entries: [:])))
+        #expect(Set(try #require(shared as? [String: Any]).keys) == ["platform", "version", "device", "entries"])
+    }
+
+    @Test func downloadOnlyKeepsAnOwnChoiceTheOthersHaveNotRead() throws {
+        let mac = try Device("A")
+        for id in ["t1", "t2"] {
+            try mac.addTxn(id, "ZORBLAX DUNN")
+            try mac.choose(id, "Home")
+        }
+        let files = [CategorySync.File(device: "B", entries: ["txn:t1": .init(value: "Dining", time: 5, device: "B")])]
+        try mac.sync(files, at: 1000)
+        // Only this device ever shared t2, so its later edit has nothing to give way to.
+        try mac.choose("t2", "Gas")
+        _ = try CategorySync.reconcile(mac.db, state: &mac.state, remote: files, device: "A", mode: .downloadAll)
+        #expect(try CategorySync.snapshot(mac.db) == ["txn:t1": "Home", "txn:t2": "Gas"])
+    }
+
     @Test func ruleKeyKeepsPipesInPatterns() {
         let r = Rule(field: .merchant, matchType: .regex, pattern: "A|B", accountID: "acct", minCents: 100,
                      categoryID: 1)

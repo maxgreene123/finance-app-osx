@@ -121,6 +121,8 @@ private struct NetWorthChart: View {
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    // On the account screen, large text made it shrink for no reason.
+                    .fixedSize(horizontal: false, vertical: textSize.isAccessibilitySize)
                 if let change, selected == nil {
                     Label(change,
                           systemImage: up ? "arrow.up.right" : "arrow.down.right")
@@ -134,7 +136,7 @@ private struct NetWorthChart: View {
                 }
             }
             .padding(.top, 4)
-            Text(selected.map { $0.day.date().formatted(date: .abbreviated, time: .omitted) } ?? " ")
+            Text(selected.map { $0.day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted)) } ?? " ")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

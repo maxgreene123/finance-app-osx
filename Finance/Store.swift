@@ -65,6 +65,8 @@ final class Store {
     /// Note text typed in open screens, by transaction id, until it is saved.
     @ObservationIgnored var noteDrafts: [String: String] = [:]
     @ObservationIgnored private var lastAutoSync: Date?
+    /// The bank request under way, to stop it when its connection or its data goes.
+    @ObservationIgnored private var bankRequest: Task<Void, Error>?
 
     /// Data older than this syncs on launch.
     private static let autoSyncAge: TimeInterval = 4 * 3600
@@ -205,7 +207,7 @@ final class Store {
         isSyncing = true
         await uninterrupted {
             if await self.claim(setupToken) {
-                await self.syncBanks()
+                await self.syncBanks(first: true)
             } else {
                 self.isSyncing = false
             }
@@ -233,16 +235,21 @@ final class Store {
         await uninterrupted { await self.syncBanks() }
     }
 
-    private func syncBanks() async {
+    private func syncBanks(first: Bool = false) async {
         do {
             guard let access = try Keychain.get(Keychain.accessURLKey) else {
                 isConnected = false
                 isSyncing = false
                 return
             }
-            try await runSync(Bridge(accessURL: access))
+            let bridge = try Bridge(accessURL: access)
+            let request = Task { try await runSync(bridge) }
+            bankRequest = request
+            try await request.value
         } catch {
-            notice = Notice(title: "Sync failed", message: error.localizedDescription)
+            // The token is used up, so this must not read as if connecting could be tried again.
+            let connected = first ? "SimpleFIN is connected, but the first sync failed. Sync again later. " : ""
+            notice = Notice(title: "Sync failed", message: connected + error.localizedDescription)
         }
         reload()
         isSyncing = false
@@ -301,6 +308,8 @@ final class Store {
         let done = attempt("Couldn't disconnect") {
             try Keychain.delete(Keychain.accessURLKey)
             isConnected = false
+            // Its answer isn't used any more, and connecting again would wait for it.
+            bankRequest?.cancel()
             if erase {
                 try db.eraseAll()
                 dataGeneration += 1
@@ -319,6 +328,7 @@ final class Store {
             try db.eraseAll()
             dataGeneration += 1
             lastAutoSync = nil
+            bankRequest?.cancel()
         }
         if done { stopCloudSync() }
     }
@@ -473,6 +483,8 @@ final class Store {
     private func saveCloudConfig() throws {
         guard let url = cloudConfigURL else { return }
         try JSONEncoder().encode(cloud).write(to: url, options: .atomic)
+        // It has names from transactions, which other accounts on a Mac could read.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     /// Starts syncing through a folder the person picked.
@@ -483,6 +495,7 @@ final class Store {
             cloud.folderBookmark = try CloudFolder.bookmark(url)
             cloud.folderName = url.lastPathComponent
             cloud.nextcloud = nil
+            cloud.state.clockAhead = nil // Measured by the server.
             try movedCloudSync()
         } catch {
             cloud = old
@@ -562,7 +575,8 @@ final class Store {
         Task { await uninterrupted { await server.revoke() } }
     }
 
-    /// Stops syncing. Joining again later starts over, with this device's values as the newest.
+    /// Stops syncing. Joining again later takes the times of this device's choices from the
+    /// shared files.
     func stopCloudSync() {
         pendingCloudSync?.cancel()
         pendingCloudSync = nil
@@ -634,9 +648,13 @@ final class Store {
                 let mode = syncMode
                 // Before the network: an edit keeps the time it was made if the server can't be reached.
                 try recordEdits()
-                let remote = try await target.read(except: device, createMissing: mode == .twoWay)
+                // The first sync also reads the file this device wrote before it stopped.
+                let skip = cloud.state.database == nil ? "" : device
+                let (remote, clockAhead) = try await target.read(except: skip, createMissing: mode == .twoWay)
                 guard revision == cloudRevision else { continue }
-                peers = Dictionary(remote.map { ($0.device, $0.platform ?? "Device") }, uniquingKeysWith: { a, _ in a })
+                cloud.state.clockAhead = clockAhead
+                peers = Dictionary(remote.filter { $0.device != device }.map { ($0.device, $0.platform ?? "Device") },
+                                   uniquingKeysWith: { a, _ in a })
                 guard mode != .chooseSource else {
                     cloudError = nil
                     continue

@@ -274,6 +274,14 @@ public struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
         return calendar.gregorian.date(from: DateComponents(year: c.year, month: c.month, day: c.day))!
     }
 
+    /// This day as text. Months here are Gregorian, so the text is too: in a region that uses
+    /// the Islamic calendar, December would be called "Jumada II".
+    public func formatted(_ style: Date.FormatStyle) -> String {
+        var style = style
+        style.calendar = style.calendar.gregorian
+        return date().formatted(style)
+    }
+
     public var firstOfMonth: Day {
         let c = components
         return Day(year: c.year, month: c.month, day: 1)!

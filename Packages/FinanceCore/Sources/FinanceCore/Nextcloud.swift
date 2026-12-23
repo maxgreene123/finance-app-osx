@@ -73,10 +73,13 @@ public struct Nextcloud: Sendable {
 
     // MARK: Sync files
 
-    /// The other devices' sync files. A missing folder is created and read as empty.
-    public func read(except device: String, createMissing: Bool = true) async throws -> [CategorySync.File] {
+    /// The sync files except the one of `device`, and how many seconds this device's clock is
+    /// ahead of the server's. A missing folder is created and read as empty.
+    public func read(except device: String, createMissing: Bool = true) async throws
+        -> (files: [CategorySync.File], clockAhead: Int) {
         var files: [CategorySync.File] = []
-        for name in try await list(createMissing: createMissing) where CategorySync.isSyncFile(name, otherThan: device) {
+        let (names, clockAhead) = try await list(createMissing: createMissing)
+        for name in names where CategorySync.isSyncFile(name, otherThan: device) {
             let (data, status) = try await send("GET", folderURL.appending(path: name))
             if status == 404 { continue }  // Deleted since the listing.
             guard (200..<300).contains(status) else { throw NextcloudError.http(status) }
@@ -86,7 +89,7 @@ public struct Nextcloud: Sendable {
                 files.append(file)
             }
         }
-        return files
+        return (files, clockAhead)
     }
 
     /// Replaces this device's sync file.
@@ -119,22 +122,32 @@ public struct Nextcloud: Sendable {
         }
     }
 
-    /// Names in the folder.
-    private func list(createMissing: Bool) async throws -> [String] {
+    /// Names in the folder, and how far this device's clock is ahead.
+    private func list(createMissing: Bool) async throws -> ([String], clockAhead: Int) {
         let body = Data(#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#.utf8)
-        let (data, status) = try await send("PROPFIND", folderURL, body: body,
+        let (data, reply) = try await fetch("PROPFIND", folderURL, body: body,
                                             headers: ["Depth": "1", "Content-Type": "application/xml; charset=utf-8"])
+        let clockAhead = Self.clockAhead(of: reply?.value(forHTTPHeaderField: "Date"))
+        let status = reply?.statusCode ?? 0
         switch status {
         case 207:
-            return Self.hrefNames(data)
+            return (Self.hrefNames(data), clockAhead)
         case 404 where createMissing:
             try await makeFolder()
-            return []
+            return ([], clockAhead)
         case 404:
             throw NextcloudError.missingFolder
         default:
             throw NextcloudError.http(status)
         }
+    }
+
+    /// Seconds from the time in a reply's Date header to `now`; 0 without one.
+    static func clockAhead(of header: String?, now: Date = Date()) -> Int {
+        guard let header, let date = try? Date(header, strategy: .http) else { return 0 }
+        // The header has whole seconds, and the reply takes a moment.
+        let ahead = Int(now.timeIntervalSince(date))
+        return abs(ahead) < 5 ? 0 : ahead
     }
 
     /// The last path part of each href in a PROPFIND reply. The folder itself is one of them.
@@ -183,6 +196,12 @@ public struct Nextcloud: Sendable {
 
     private func send(_ method: String, _ url: URL, body: Data? = nil,
                       headers: [String: String] = [:]) async throws -> (Data, Int) {
+        let (data, reply) = try await fetch(method, url, body: body, headers: headers)
+        return (data, reply?.statusCode ?? 0)
+    }
+
+    private func fetch(_ method: String, _ url: URL, body: Data?,
+                       headers: [String: String]) async throws -> (Data, HTTPURLResponse?) {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.httpBody = body
@@ -191,14 +210,14 @@ public struct Nextcloud: Sendable {
         req.setValue("true", forHTTPHeaderField: "OCS-APIRequest")
         for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
         let reply = try await Self.load(req, session)
-        if reply.1 == 401 { throw NextcloudError.signedOut }
+        if reply.1?.statusCode == 401 { throw NextcloudError.signedOut }
         return reply
     }
 
-    private static func load(_ req: URLRequest, _ session: URLSession) async throws -> (Data, Int) {
+    private static func load(_ req: URLRequest, _ session: URLSession) async throws -> (Data, HTTPURLResponse?) {
         do {
             let (data, response) = try await session.data(for: req)
-            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+            return (data, response as? HTTPURLResponse)
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
@@ -221,7 +240,7 @@ public struct Nextcloud: Sendable {
     public static func startLogin(server: URL, session: URLSession = defaultSession) async throws -> LoginFlow {
         var req = URLRequest(url: server.appending(path: "index.php/login/v2"))
         req.httpMethod = "POST"
-        let (data, status) = try await load(req, session)
+        let (data, response) = try await load(req, session)
         struct Reply: Decodable {
             struct Poll: Decodable {
                 let token: String
@@ -230,7 +249,7 @@ public struct Nextcloud: Sendable {
             let poll: Poll
             let login: URL
         }
-        guard status == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data),
+        guard response?.statusCode == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data),
               [reply.login, reply.poll.endpoint].allSatisfy({ $0.scheme?.lowercased() == "https" && $0.host() != nil })
         else { throw NextcloudError.notNextcloud }
         return LoginFlow(login: reply.login, server: server, endpoint: reply.poll.endpoint, token: reply.poll.token)
@@ -255,7 +274,7 @@ public struct Nextcloud: Sendable {
         while ContinuousClock.now < deadline {
             try await Task.sleep(for: interval)
             // 404 until approved. Network errors are retried: on iPhone the app may be in the background.
-            let reply: (Data, Int)
+            let reply: (Data, HTTPURLResponse?)
             do {
                 reply = try await load(req, session)
             } catch let error as CancellationError {
@@ -263,7 +282,7 @@ public struct Nextcloud: Sendable {
             } catch {
                 continue
             }
-            guard reply.1 == 200, let result = try? JSONDecoder().decode(Reply.self, from: reply.0) else { continue }
+            guard reply.1?.statusCode == 200, let result = try? JSONDecoder().decode(Reply.self, from: reply.0) else { continue }
             var account = NextcloudAccount(server: flow.server, loginName: result.loginName,
                                            userID: result.loginName, folder: folderPath(folder))
             let client = Nextcloud(account: account, password: result.appPassword, session: session)

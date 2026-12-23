@@ -182,6 +182,17 @@ private final class Device {
         #expect(!amountMatches(-4217, "-") && !amountMatches(-4217, "$") && !amountMatches(-4217, "42 Main"))
     }
 
+    /// Shown text is Gregorian too, also in a region that uses another calendar.
+    @Test(arguments: [Calendar.Identifier.gregorian, .islamicUmmAlQura, .persian, .buddhist])
+    func daysAreWrittenInTheGregorianCalendar(_ id: Calendar.Identifier) {
+        var calendar = Calendar(identifier: id)
+        calendar.timeZone = .current
+        let style = Date.FormatStyle(locale: Locale(identifier: "en_US"), calendar: calendar)
+        let day = Day(year: 2026, month: 12, day: 23)!
+        #expect(day.formatted(style.month(.wide)) == "December")
+        #expect(day.formatted(style.month(.abbreviated).day().year()) == "Dec 23, 2026")
+    }
+
     /// The database holds Gregorian dates whatever calendar the device uses.
     @Test func daysAreGregorian() {
         let moment = Date(timeIntervalSince1970: 1_795_089_600) // 2026-11-19 12:00 UTC
@@ -191,6 +202,37 @@ private final class Device {
             let day = Day(moment, calendar: calendar)
             #expect(day.iso == "2026-11-19", "\(identifier)")
             #expect(day.date(calendar: calendar) == moment.addingTimeInterval(-12 * 3600))
+        }
+    }
+}
+
+@Suite struct SecondRoundTests {
+    @Test func aReadOnlyFileCanBeChangedAfterOpening() throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).db").path
+        defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + end) } }
+        do { try Database(path: path).setMeta("a", "1") }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+        let db = try Database(path: path)
+        try db.setMeta("a", "2")
+        #expect(try db.meta("a") == "2")
+    }
+
+    /// Names repeat, and the built-in category of one is remembered: not across signs or names.
+    @Test func repeatedNamesGetTheirOwnCategory() throws {
+        let db = try Database.inMemory()
+        let cat = try Categorizer(db: db)
+        func category(_ name: String, _ cents: Cents) throws -> String? {
+            let (id, source) = cat.categorize(Txn(id: "t", accountID: "a", date: Day(iso: "2026-11-01")!, name: name,
+                                                  amountCents: cents, source: "simplefin"))
+            #expect((id == nil) == (source == .none))
+            return try db.categories().first { $0.id == id }?.name
+        }
+        for _ in 1...2 {
+            #expect(try category("NETFLIX.COM", -900) == "Subscriptions")
+            #expect(try category("ZORBLAX DUNN", -900) == nil)
+            #expect(try category("SHELL OIL 5521", -900) == "Gas")
+            #expect(try category("ACME PAYROLL", 90_000) == "Income")
+            #expect(try category("ACME PAYROLL", -90_000) != "Income")
         }
     }
 }

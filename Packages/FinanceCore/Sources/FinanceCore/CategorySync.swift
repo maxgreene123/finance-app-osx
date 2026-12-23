@@ -75,8 +75,14 @@ public enum CategorySync {
         public var observed: [String: String] = [:]
         /// The id of the database this state describes, also in its `meta` table.
         public var database: String?
+        /// Seconds this device's clock is ahead of the server's. Nil or 0 in a synced folder.
+        public var clockAhead: Int?
 
         public init() {}
+
+        /// `now` by the server's clock, which all devices share. By a clock that runs fast, a
+        /// choice would beat later ones made on the other devices.
+        fileprivate func shared(_ now: Date) -> Date { now - TimeInterval(clockAhead ?? 0) }
     }
 
     /// This device's synced values, read from the database.
@@ -247,9 +253,20 @@ public enum CategorySync {
     /// devices can't be reached until later. Returns whether the state changed.
     public static func recordEdits(_ db: Database, state: inout State, device: String,
                                    now: Date = Date()) throws -> Bool {
+        // Until the first sync has read the other files, an old choice looks like a new one.
+        if state.database == nil { return false }
         let before = (state.database, state.observed)
-        _ = try record(db, &state, device: device, now: now.timeIntervalSince1970)
+        _ = try record(db, &state, device: device, now: state.shared(now).timeIntervalSince1970)
         return before != (state.database, state.observed)
+    }
+
+    /// The first sync after joining finds values here without their times. One that a device
+    /// has published, such as this one before it stopped syncing, was made back then: as an
+    /// edit made now, it would undo what the others changed since.
+    private static func takeKnownTimes(_ state: inout State, local: [String: String], _ files: [File]) {
+        for file in files where file.version == 1 {
+            mergeEntries(file.entries.filter { $0.value.value == local[$0.key] }, into: &state.entries)
+        }
     }
 
     private static func mergeEntries(_ incoming: [String: Entry], into entries: inout [String: Entry]) {
@@ -329,11 +346,14 @@ public enum CategorySync {
 
     /// One merge against the other devices' files. Calls `save` with the new state before
     /// changing the database, so after a crash the applied values aren't taken for local edits.
+    /// On the first sync after joining, `remote` has this device's own older file too.
     public static func reconcile(_ db: Database, state: inout State, remote: [File],
                                  device: String, mode: Mode = .twoWay, now: Date = Date(),
                                  save: (State) throws -> Void = { _ in }) throws -> Bool {
+        if mode == .chooseSource { return false }
+        // Also before a download: two-way sync can be turned on later.
+        if state.database == nil { takeKnownTimes(&state, local: try snapshot(db), remote) }
         switch mode {
-        case .chooseSource: return false
         case .downloadFrom(let id):
             guard let file = remote.first(where: { $0.version == 1 && $0.device == id && id != device })
             else { throw MissingSource() }
@@ -343,10 +363,14 @@ public enum CategorySync {
             for file in remote where file.version == 1 && file.device != device {
                 mergeEntries(file.entries, into: &entries)
             }
+            // This device may have shared a newer choice that the others haven't read yet.
+            let known = state.entries.filter { entries[$0.key] != nil }
+            mergeEntries(known, into: &entries)
             return try download(entries, into: db, state: &state, save: save)
-        case .twoWay: break
+        case .twoWay, .chooseSource: break
         }
         var next = state
+        let now = next.shared(now)
         let local = try record(db, &next, device: device, now: now.timeIntervalSince1970)
         var changes = merge(&next, local: local, remote: remote, device: device, now: now)
         try dropBlocked(db, local: local, &changes)
